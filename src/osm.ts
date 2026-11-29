@@ -1,4 +1,4 @@
-import { project, bboxAround } from './geo';
+import { project, bboxAround, bboxOfRect } from './geo';
 
 export type Pt = [number, number];
 export interface Way { tags: Record<string, string>; pts: Pt[] }
@@ -63,13 +63,16 @@ function dropLocalStorageCache() {
   } catch { /* storage blocked: nothing to clean */ }
 }
 
-function isStored(x: unknown): x is StoredWay[] {
-  return Array.isArray(x) && x.length > 0 &&
+function isStored(x: unknown, allowEmpty = false): x is StoredWay[] {
+  return Array.isArray(x) && (allowEmpty || x.length > 0) &&
     x.every((w) => w && w.tags !== null && typeof w.tags === 'object' && w.ll instanceof Float64Array && w.ll.length % 2 === 0);
 }
 
-async function fetchArea(radiusM: number, onStatus: StatusFn): Promise<StoredWay[]> {
-  const [s, w, n, e] = bboxAround(radiusM);
+/**
+ * Downloads one bounding box. `allowEmpty`: a streamed tile out in the fields may hold no ways at all, which is a
+ * valid answer there (the 1.2 km start area never is).
+ */
+async function fetchBox([s, w, n, e]: [number, number, number, number], onStatus: StatusFn, allowEmpty = false): Promise<StoredWay[]> {
   const bb = `${s},${w},${n},${e}`;
   const q = `[out:json][timeout:60];(
     way["building"](${bb});
@@ -97,7 +100,7 @@ async function fetchArea(radiusM: number, onStatus: StatusFn): Promise<StoredWay
           throw new Error(`${host} sent no map data (HTTP ${res.status})`, { cause: err }); // e.g. an HTML error page
         });
         // A timed-out or out-of-memory query still answers 200, with a `remark` and partial elements: never use it.
-        if (body.remark || !Array.isArray(body.elements) || !body.elements.length) throw new Error(body.remark ?? 'no elements');
+        if (body.remark || !Array.isArray(body.elements) || (!allowEmpty && !body.elements.length)) throw new Error(body.remark ?? 'no elements');
         json = body;
         break;
       } catch (err) {
@@ -122,19 +125,17 @@ async function fetchArea(radiusM: number, onStatus: StatusFn): Promise<StoredWay
     }));
 }
 
-/** Fetches buildings, roads, water and green areas around the origin, cached in IndexedDB. */
-export async function loadArea(radiusM: number, onStatus: StatusFn = () => {}): Promise<Way[]> {
-  dropLocalStorageCache();
-  const key = `osm-v${CACHE_VERSION}-${radiusM}`;
+/** Reads `key` from the cache, or fetches it with `fetch` and caches the result. Never blocks on a broken cache. */
+async function cached(key: string, fetch: () => Promise<StoredWay[]>, allowEmpty = false): Promise<Way[]> {
   // A cache that can't be read or written never blocks the game: it just fetches, as without a cache.
   // Some browsers never answer an IndexedDB open at all; after 5 s just fetch (a healthy read takes well under 1 s).
   const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timed out')), 5000));
-  const cached = await Promise.race([idb<unknown>('readonly', (s) => s.get(key)), timeout])
+  const hit = await Promise.race([idb<unknown>('readonly', (s) => s.get(key)), timeout])
     .catch((err) => { console.warn('OSM cache read failed', err); });
   let ways: StoredWay[];
-  if (isStored(cached)) ways = cached;
+  if (isStored(hit, allowEmpty)) ways = hit;
   else {
-    const fresh = ways = await fetchArea(radiusM, onStatus);
+    const fresh = ways = await fetch();
     idb('readwrite', (s) => s.put(fresh, key)).catch((err) => console.warn('OSM cache write failed', err));
   }
   return ways.map((w) => {
@@ -142,4 +143,19 @@ export async function loadArea(radiusM: number, onStatus: StatusFn = () => {}): 
     for (let i = 0; i < w.ll.length; i += 2) pts.push(project(w.ll[i], w.ll[i + 1]));
     return { tags: w.tags, pts };
   });
+}
+
+/** Fetches buildings, roads, water and green areas around the origin, cached in IndexedDB. */
+export function loadArea(radiusM: number, onStatus: StatusFn = () => {}): Promise<Way[]> {
+  dropLocalStorageCache();
+  return cached(`osm-v${CACHE_VERSION}-${radiusM}`, () => fetchBox(bboxAround(radiusM), onStatus));
+}
+
+/**
+ * One streamed tile: the `size` m square with its north-west corner at (i·size, j·size). Same layers and cache as
+ * `loadArea`, under its own key. Ways crossing a tile edge come back from both sides: the caller drops duplicates.
+ */
+export function loadTile(i: number, j: number, size: number, onStatus: StatusFn = () => {}): Promise<Way[]> {
+  const box = bboxOfRect(i * size, j * size, (i + 1) * size, (j + 1) * size);
+  return cached(`osm-v${CACHE_VERSION}-tile${size}-${i},${j}`, () => fetchBox(box, onStatus, true), true);
 }

@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { loadArea } from './osm';
-import { buildWorld, Obstacles, Surfaces } from './world';
+import { buildWorld, disposeWorld, Obstacles, Surfaces } from './world';
+import { buildMartinitoren, martinitorenFootprint } from './landmarks';
+import { TileStreamer } from './stream';
+import { Traffic } from './traffic';
 import { buildBike, hitboxOutline } from './bike';
 import { Fixie, SURFACES } from './fixie';
 
@@ -22,7 +25,8 @@ sun.shadow.mapSize.set(2048, 2048);
 Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, far: 300 });
 scene.add(sun, sun.target);
 
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), new THREE.MeshLambertMaterial({ color: 0x8a8a80 }));
+// The ground follows the bike (see the loop), so it never runs out however far the map streams.
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshLambertMaterial({ color: 0x8a8a80 }));
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
 scene.add(ground);
@@ -30,10 +34,12 @@ scene.add(ground);
 const bike = buildBike();
 scene.add(bike.root);
 const fixie = new Fixie();
-let obstacles = new Obstacles();
-let surfaces = new Surfaces();
+const obstacles = new Obstacles();
+const surfaces = new Surfaces();
+const traffic = new Traffic(scene, (x, z) => surfaces.heightAt(x, z));
 
-const blocked = (x: number, z: number, h: number) => hitboxOutline(x, z, h).some(([px, pz]) => obstacles.hits(px, pz));
+const blocked = (x: number, z: number, h: number) =>
+  hitboxOutline(x, z, h).some(([px, pz]) => obstacles.hits(px, pz) || traffic.hits(px, pz));
 
 // The map origin can land in or against a building, which blocks pedalling from the first frame.
 // Once the map is loaded, spawn at the nearest spot (searching outward in rings) where the whole
@@ -62,9 +68,33 @@ addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => keys.clear()); // a key released while the tab is unfocused never fires keyup
 
 const status = document.getElementById('status')!;
+// Beyond the start area the map streams in tiles as the rider approaches them.
+const streamer = new TileStreamer({
+  load(ways, owner) {
+    traffic.add(ways, owner);
+    return buildWorld(ways, scene, obstacles, surfaces, owner);
+  },
+  unload(owner, group) {
+    disposeWorld(group);
+    obstacles.remove(owner);
+    surfaces.remove(owner);
+    traffic.remove(owner);
+  },
+  status(pending) { status.textContent = pending ? 'Groningen · loading the map ahead…' : 'Groningen'; },
+});
+let mapReady = false;
 loadArea(1200, (message) => { status.textContent = message; })
   .then((ways) => {
-    ({ obstacles, surfaces } = buildWorld(ways, scene));
+    buildWorld(ways, scene, obstacles, surfaces, 'start');
+    if (!scene.getObjectByName('Martinitoren')) {
+      // The map has no building where the tower stands: put it there anyway, it is the city's landmark.
+      const foot = martinitorenFootprint();
+      scene.add(buildMartinitoren(foot));
+      obstacles.add(foot, 'start');
+    }
+    traffic.add(ways, 'start');
+    streamer.addStartArea(ways);
+    mapReady = true;
     findSpawn();
     if (Math.hypot(fixie.x, fixie.z) < 2) resetBike(); // only move the bike if the rider hasn't left the start yet
     status.textContent = 'Groningen';
@@ -86,6 +116,7 @@ const staminaEl = document.getElementById('stamina-fill')!;
 const surfaceEl = document.getElementById('surface')!;
 let shownSurface = '';
 let shakePhase = 0;
+let bikeY = 0;
 const camPos = new THREE.Vector3(0, 1.9, 4.2);
 let last = performance.now();
 
@@ -110,7 +141,14 @@ renderer.setAnimationLoop((now) => {
     fixie.x = prevX; fixie.z = prevZ; fixie.heading = prevHeading; fixie.v = 0;
   }
 
-  bike.root.position.set(fixie.x, 0, fixie.z);
+  if (mapReady) streamer.update(fixie.x, fixie.z, now / 1000);
+  traffic.update(dt, fixie);
+  ground.position.set(fixie.x, 0, fixie.z);
+
+  // Ride over bridge humps: the bike follows the deck height (looks only; the riding model stays flat).
+  const deck = surfaces.heightAt(fixie.x, fixie.z);
+  bikeY += (deck - bikeY) * Math.min(1, dt * 12);
+  bike.root.position.set(fixie.x, bikeY, fixie.z);
   bike.root.rotation.set(0, fixie.heading, 0);
   bike.root.rotateZ(fixie.lean);
   if (fixie.pitch) {
@@ -123,7 +161,7 @@ renderer.setAnimationLoop((now) => {
   const back = new THREE.Vector3(Math.sin(fixie.heading), 0, Math.cos(fixie.heading));
   // Close and low behind the rider; pulls back a little as speed builds so the road ahead stays readable.
   const speed01 = Math.min(1, Math.abs(fixie.v) / 11.5); // 0 at a standstill, 1 at ≈41 km/h (sprint top speed)
-  const want = new THREE.Vector3(fixie.x, 1.75 + speed01 * 0.2, fixie.z).addScaledVector(back, 3.8 + speed01 * 0.6);
+  const want = new THREE.Vector3(fixie.x, bikeY + 1.75 + speed01 * 0.2, fixie.z).addScaledVector(back, 3.8 + speed01 * 0.6);
   camPos.lerp(want, Math.min(1, dt * 4));
   camera.position.copy(camPos);
   // Road shake: bumps come faster the faster you ride; strength builds up to ≈20 km/h. Applied after the lerp so
@@ -139,7 +177,7 @@ renderer.setAnimationLoop((now) => {
     camera.position.z -= back.x * side;
   }
   // Aim a bit ahead of the bike so it sits in the lower third of the frame.
-  camera.lookAt(fixie.x - back.x * 2, 1.0, fixie.z - back.z * 2);
+  camera.lookAt(fixie.x - back.x * 2, bikeY + 1.0, fixie.z - back.z * 2);
   // Slight FOV widening at speed for a sense of pace; eased so it doesn't pump on every pedal stroke.
   const fov = BASE_FOV + speed01 * speed01 * 12;
   if (Math.abs(camera.fov - fov) > 0.01) {
@@ -160,3 +198,4 @@ renderer.setAnimationLoop((now) => {
   if (surf.label !== shownSurface) surfaceEl.textContent = shownSurface = surf.label;
   renderer.render(scene, camera);
 });
+(window as any).__dbg = { fixie, scene, traffic, surfaces, streamer }; // TEMP-DEBUG
