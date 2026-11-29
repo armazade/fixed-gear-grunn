@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Groningen Fixie</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc3e0; font-family: system-ui, sans-serif; }
+    canvas { display: block; }
+    #hud { position: fixed; top: 12px; left: 12px; color: #fff; text-shadow: 0 1px 3px #000; pointer-events: none; }
+    #speed { font-size: 32px; font-weight: 700; }
+    #cadence, #status { font-size: 14px; }
+    #help { position: fixed; bottom: 8px; left: 12px; color: #fff; font-size: 12px; text-shadow: 0 1px 2px #000; }
+    #help a { color: #fff; }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div id="speed">0 km/h</div>
+    <div id="cadence">0 rpm</div>
+    <div id="status">Loading Groningen…</div>
+  </div>
+  <div id="help">
+    <b>W</b> pedal · <b>S</b> resist pedals · <b>A/D</b> steer · <b>SPACE</b> skid stop · <b>R</b> reset
+    · Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
