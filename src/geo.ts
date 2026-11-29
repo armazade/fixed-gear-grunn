@@ -17,3 +17,14 @@ export function bboxAround(radiusM: number): [number, number, number, number] {
   const dLon = dLat / cosLat;
   return [ORIGIN.lat - dLat, ORIGIN.lon - dLon, ORIGIN.lat + dLat, ORIGIN.lon + dLon];
 }
+
+/** Inverse of `project`: [lat, lon] of the point (x, z) in metres. */
+export function unproject(x: number, z: number): [number, number] {
+  return [ORIGIN.lat - (z / R) * 180 / Math.PI, ORIGIN.lon + (x / (R * cosLat)) * 180 / Math.PI];
+}
+
+/** [south, west, north, east] of the metre rectangle x0..x1, z0..z1 (z grows southwards). */
+export function bboxOfRect(x0: number, z0: number, x1: number, z1: number): [number, number, number, number] {
+  const [s, w] = unproject(x0, z1), [n, e] = unproject(x1, z0);
+  return [s, w, n, e];
+}
