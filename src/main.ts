@@ -12,7 +12,8 @@ document.body.prepend(renderer.domElement);
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x9cc3e0);
 scene.fog = new THREE.Fog(0x9cc3e0, 150, 900);
-const camera = new THREE.PerspectiveCamera(65, 1, 0.1, 2000);
+const BASE_FOV = 62;
+const camera = new THREE.PerspectiveCamera(BASE_FOV, 1, 0.1, 2000);
 
 scene.add(new THREE.HemisphereLight(0xdfefff, 0x445533, 1.4));
 const sun = new THREE.DirectionalLight(0xffffff, 1.6);
@@ -80,11 +81,12 @@ resize();
 
 const speedEl = document.getElementById('speed')!;
 const cadEl = document.getElementById('cadence')!;
+const gearEl = document.getElementById('gear')!;
 const staminaEl = document.getElementById('stamina-fill')!;
 const surfaceEl = document.getElementById('surface')!;
 let shownSurface = '';
 let shakePhase = 0;
-const camPos = new THREE.Vector3(0, 3, 6);
+const camPos = new THREE.Vector3(0, 1.9, 4.2);
 let last = performance.now();
 
 renderer.setAnimationLoop((now) => {
@@ -119,7 +121,9 @@ renderer.setAnimationLoop((now) => {
 
   // Chase camera
   const back = new THREE.Vector3(Math.sin(fixie.heading), 0, Math.cos(fixie.heading));
-  const want = new THREE.Vector3(fixie.x, 2.4, fixie.z).addScaledVector(back, 5.5);
+  // Close and low behind the rider; pulls back a little as speed builds so the road ahead stays readable.
+  const speed01 = Math.min(1, Math.abs(fixie.v) / 11.5); // 0 at a standstill, 1 at ≈41 km/h (sprint top speed)
+  const want = new THREE.Vector3(fixie.x, 1.75 + speed01 * 0.2, fixie.z).addScaledVector(back, 3.8 + speed01 * 0.6);
   camPos.lerp(want, Math.min(1, dt * 4));
   camera.position.copy(camPos);
   // Road shake: bumps come faster the faster you ride; strength builds up to ≈20 km/h. Applied after the lerp so
@@ -134,14 +138,23 @@ renderer.setAnimationLoop((now) => {
     camera.position.x += back.z * side;
     camera.position.z -= back.x * side;
   }
-  camera.lookAt(fixie.x, 1.1, fixie.z);
+  // Aim a bit ahead of the bike so it sits in the lower third of the frame.
+  camera.lookAt(fixie.x - back.x * 2, 1.0, fixie.z - back.z * 2);
+  // Slight FOV widening at speed for a sense of pace; eased so it doesn't pump on every pedal stroke.
+  const fov = BASE_FOV + speed01 * speed01 * 12;
+  if (Math.abs(camera.fov - fov) > 0.01) {
+    camera.fov += (fov - camera.fov) * Math.min(1, dt * 3);
+    camera.updateProjectionMatrix();
+  }
 
   sun.position.set(fixie.x + 40, 80, fixie.z + 30);
   sun.target.position.set(fixie.x, 0, fixie.z);
 
   const flag = fixie.crashed > 0 ? ' · OVER THE BARS' : fixie.skidding ? ' · SKID' : fixie.sprinting ? ' · SPRINT' : '';
   speedEl.textContent = `${Math.round(Math.abs(fixie.v) * 3.6)} km/h${flag}`;
-  cadEl.textContent = `${Math.round(fixie.cadence)} rpm · ${fixie.chainring}×${fixie.cog} · ${fixie.brakes === 'front' ? 'front brake' : 'brakeless'}`;
+  cadEl.textContent = `${Math.round(fixie.cadence)} rpm · ${fixie.brakes === 'front' ? 'front brake' : 'brakeless'}`;
+  const gear = `${fixie.chainring}×${fixie.cog} = ${fixie.ratio.toFixed(2)}`;
+  if (gearEl.textContent !== gear) gearEl.textContent = gear;
   staminaEl.style.width = `${fixie.stamina * 100}%`;
   staminaEl.classList.toggle('winded', fixie.winded);
   if (surf.label !== shownSurface) surfaceEl.textContent = shownSurface = surf.label;
