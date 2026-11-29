@@ -22,8 +22,12 @@ function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, 1);
     req.onupgradeneeded = () => req.result.createObjectStore(STORE);
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      req.result.onversionchange = () => req.result.close(); // never hold up a newer tab's upgrade
+      resolve(req.result);
+    };
     req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error('IndexedDB upgrade blocked by another tab'));
   });
 }
 
@@ -49,7 +53,8 @@ function dropLocalStorageCache() {
 }
 
 function isStored(x: unknown): x is StoredWay[] {
-  return Array.isArray(x) && x.every((w) => w && typeof w.tags === 'object' && w.ll instanceof Float64Array);
+  return Array.isArray(x) && x.length > 0 &&
+    x.every((w) => w && w.tags !== null && typeof w.tags === 'object' && w.ll instanceof Float64Array && w.ll.length % 2 === 0);
 }
 
 async function fetchArea(radiusM: number): Promise<StoredWay[]> {
@@ -68,7 +73,10 @@ async function fetchArea(radiusM: number): Promise<StoredWay[]> {
     try {
       const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q) });
       if (!res.ok) throw new Error(`${res.status}`);
-      json = await res.json();
+      const body = await res.json();
+      // A timed-out or out-of-memory query still answers 200, with a `remark` and partial elements: never use it.
+      if (body.remark || !Array.isArray(body.elements) || !body.elements.length) throw new Error(body.remark ?? 'no elements');
+      json = body;
       break;
     } catch (err) { lastErr = err; }
   }
@@ -86,7 +94,10 @@ export async function loadArea(radiusM: number): Promise<Way[]> {
   dropLocalStorageCache();
   const key = `osm-v${CACHE_VERSION}-${radiusM}`;
   // A cache that can't be read or written never blocks the game: it just fetches, as without a cache.
-  const cached = await idb<unknown>('readonly', (s) => s.get(key)).catch((err) => { console.warn('OSM cache read failed', err); });
+  // Some browsers never answer an IndexedDB open at all; after 5 s just fetch (a healthy read takes well under 1 s).
+  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timed out')), 5000));
+  const cached = await Promise.race([idb<unknown>('readonly', (s) => s.get(key)), timeout])
+    .catch((err) => { console.warn('OSM cache read failed', err); });
   let ways: StoredWay[];
   if (isStored(cached)) ways = cached;
   else {
