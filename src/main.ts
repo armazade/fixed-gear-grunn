@@ -198,4 +198,3 @@ renderer.setAnimationLoop((now) => {
   if (surf.label !== shownSurface) surfaceEl.textContent = shownSurface = surf.label;
   renderer.render(scene, camera);
 });
-(window as any).__dbg = { fixie, scene, traffic, surfaces, streamer }; // TEMP-DEBUG

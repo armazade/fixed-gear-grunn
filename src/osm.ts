@@ -69,10 +69,11 @@ function isStored(x: unknown, allowEmpty = false): x is StoredWay[] {
 }
 
 /**
- * Downloads one bounding box. `allowEmpty`: a streamed tile out in the fields may hold no ways at all, which is a
- * valid answer there (the 1.2 km start area never is).
+ * Downloads one bounding box. `tile`: a streamed tile out in the fields may hold no ways at all, which is a valid
+ * answer there (the 1.2 km start area never is); and a tile tries each server once with no waiting rounds, since
+ * the streamer retries it later, by then perhaps after a nearer tile.
  */
-async function fetchBox([s, w, n, e]: [number, number, number, number], onStatus: StatusFn, allowEmpty = false): Promise<StoredWay[]> {
+async function fetchBox([s, w, n, e]: [number, number, number, number], onStatus: StatusFn, tile = false): Promise<StoredWay[]> {
   const bb = `${s},${w},${n},${e}`;
   const q = `[out:json][timeout:60];(
     way["building"](${bb});
@@ -100,7 +101,7 @@ async function fetchBox([s, w, n, e]: [number, number, number, number], onStatus
           throw new Error(`${host} sent no map data (HTTP ${res.status})`, { cause: err }); // e.g. an HTML error page
         });
         // A timed-out or out-of-memory query still answers 200, with a `remark` and partial elements: never use it.
-        if (body.remark || !Array.isArray(body.elements) || (!allowEmpty && !body.elements.length)) throw new Error(body.remark ?? 'no elements');
+        if (body.remark || !Array.isArray(body.elements) || (!tile && !body.elements.length)) throw new Error(body.remark ?? 'no elements');
         json = body;
         break;
       } catch (err) {
@@ -111,7 +112,7 @@ async function fetchBox([s, w, n, e]: [number, number, number, number], onStatus
       }
     }
     if (json) break;
-    if (round >= RETRY_WAITS.length) throw lastErr;
+    if (tile || round >= RETRY_WAITS.length) throw lastErr;
     for (let sec = RETRY_WAITS[round]; sec > 0; sec--) {
       onStatus(`Map servers are busy, retrying in ${sec} s…`);
       await sleep(1000);

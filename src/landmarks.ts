@@ -3,10 +3,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { project } from './geo';
 import type { Pt } from './osm';
 
-// Martinitoren, the 97 m bell tower at the north-east corner of the Grote Markt.
-const TOWER_AT = project(53.2193, 6.5682);
-// A building whose footprint centre lies this close (m) to the tower's position is the tower, whatever its tags.
-const MATCH_RADIUS = 12;
+// Martinitoren, the 97 m bell tower at the north-east corner of the Grote Markt (centre of its OSM footprint).
+const TOWER_AT = project(53.21937, 6.56819);
 
 function centroid(p: Pt[]): Pt {
   let x = 0, z = 0;
@@ -15,12 +13,11 @@ function centroid(p: Pt[]): Pt {
   return [x / n, z / n];
 }
 
-/** True for the OSM building that is the Martinitoren, which gets a model instead of an extruded box. */
-export function isMartinitoren(tags: Record<string, string>, pts: Pt[]): boolean {
-  if (/martinitoren/i.test(tags.name ?? '')) return true;
-  const [x, z] = centroid(pts);
-  return Math.hypot(x - TOWER_AT[0], z - TOWER_AT[1]) < MATCH_RADIUS;
-}
+/**
+ * True for the OSM building that is the Martinitoren, which gets a model instead of an extruded box. By name only:
+ * small buildings stand right against it, so a match by position would model the tower twice.
+ */
+export const isMartinitoren = (tags: Record<string, string>) => /^martinitoren$/i.test(tags.name ?? '');
 
 /** A square footprint at the tower's position, for when the map has no building there. */
 export function martinitorenFootprint(): Pt[] {
