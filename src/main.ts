@@ -31,17 +31,41 @@ scene.add(bike.root);
 const fixie = new Fixie();
 let obstacles = new Obstacles();
 
+const blocked = (x: number, z: number, h: number) => hitboxOutline(x, z, h).some(([px, pz]) => obstacles.hits(px, pz));
+
+// The map origin can land in or against a building, which blocks pedalling from the first frame.
+// Once the map is loaded, spawn at the nearest spot (searching outward in rings) where the whole
+// hitbox is clear, with half a metre of room ahead.
+const spawn = { x: 0, z: 0 };
+function findSpawn() {
+  for (let r = 0; r <= 150; r += 0.5) {
+    const steps = Math.max(1, Math.ceil(r * 2 * Math.PI));
+    for (let i = 0; i < steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const x = Math.cos(a) * r, z = Math.sin(a) * r;
+      if (!blocked(x, z, 0) && !blocked(x, z - 0.5, 0)) { spawn.x = x; spawn.z = z; return; }
+    }
+  }
+}
+function resetBike() { fixie.x = spawn.x; fixie.z = spawn.z; fixie.v = 0; fixie.heading = 0; }
+
 const keys = new Set<string>();
 addEventListener('keydown', (e) => {
   keys.add(e.code);
-  if (e.code === 'KeyR') { fixie.x = 0; fixie.z = 0; fixie.v = 0; fixie.heading = 0; }
+  if (e.code === 'KeyR') resetBike();
   if (e.code === 'KeyH') bike.hitbox.visible = !bike.hitbox.visible;
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('blur', () => keys.clear()); // a key released while the tab is unfocused never fires keyup
 
 const status = document.getElementById('status')!;
 loadArea(1200)
-  .then((ways) => { obstacles = buildWorld(ways, scene); status.textContent = 'Groningen'; })
+  .then((ways) => {
+    obstacles = buildWorld(ways, scene);
+    findSpawn();
+    if (Math.hypot(fixie.x, fixie.z) < 2) resetBike(); // only move the bike if the rider hasn't left the start yet
+    status.textContent = 'Groningen';
+  })
   .catch((err) => { status.textContent = 'Could not load map data: ' + err; });
 
 function resize() {
@@ -71,7 +95,6 @@ renderer.setAnimationLoop((now) => {
   });
   // Any part of the bike + rider footprint hitting a wall: stop dead. If the previous pose was already
   // inside a building (e.g. a reset onto one), let the rider move so they can get out.
-  const blocked = (x: number, z: number, h: number) => hitboxOutline(x, z, h).some(([px, pz]) => obstacles.hits(px, pz));
   if (blocked(fixie.x, fixie.z, fixie.heading) && !blocked(prevX, prevZ, prevHeading)) {
     fixie.x = prevX; fixie.z = prevZ; fixie.heading = prevHeading; fixie.v = 0;
   }
