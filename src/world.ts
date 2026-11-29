@@ -1,11 +1,41 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Way, Pt } from './osm';
+import type { SurfaceKind } from './fixie';
 
 const ROAD_WIDTH: Record<string, number> = {
   primary: 12, secondary: 10, tertiary: 9, residential: 7, unclassified: 7,
   living_street: 6, service: 4, pedestrian: 8, cycleway: 3, footway: 2, path: 2, steps: 2,
 };
+
+const SURFACE_TAG: Record<string, SurfaceKind> = {
+  asphalt: 'asphalt', paved: 'asphalt', concrete: 'asphalt', chipseal: 'asphalt',
+  paving_stones: 'paving', 'concrete:plates': 'paving', 'concrete:lanes': 'paving', bricks: 'paving', brick: 'paving',
+  wood: 'paving', metal: 'paving',
+  sett: 'sett', cobblestone: 'sett', unhewn_cobblestone: 'sett', 'cobblestone:flattened': 'sett',
+  unpaved: 'unpaved', gravel: 'unpaved', fine_gravel: 'unpaved', compacted: 'unpaved', dirt: 'unpaved',
+  ground: 'unpaved', earth: 'unpaved', sand: 'unpaved', grass: 'unpaved', pebblestone: 'unpaved', mud: 'unpaved',
+  woodchips: 'unpaved', grass_paver: 'unpaved',
+};
+// No (known) surface tag: Groningen's pedestrian streets, woonerven and pavements are mostly klinkers.
+const SURFACE_DEFAULT: Record<string, SurfaceKind> = {
+  pedestrian: 'paving', living_street: 'paving', footway: 'paving', path: 'paving',
+};
+
+/** Own-key lookup: OSM values are free text, and `surface=constructor` must not hit Object.prototype. */
+const own = <T>(table: Record<string, T>, key: string | undefined) =>
+  key !== undefined && Object.hasOwn(table, key) ? table[key] : undefined;
+
+/** A fietspad: a cycleway, or the common Dutch `highway=path` + `bicycle=designated`. */
+const isCycleway = (tags: Record<string, string>) =>
+  tags.highway === 'cycleway' || (tags.highway === 'path' && tags.bicycle === 'designated');
+
+/** What a highway way rides like, from its road type and `surface` tag. */
+export function surfaceOf(tags: Record<string, string>): SurfaceKind {
+  if (tags.highway === 'steps') return 'steps';
+  const kind = own(SURFACE_TAG, tags.surface) ?? (isCycleway(tags) ? 'asphalt' : own(SURFACE_DEFAULT, tags.highway)) ?? 'asphalt';
+  return kind === 'asphalt' && isCycleway(tags) ? 'fietspad' : kind;
+}
 
 function isClosed(p: Pt[]) { return p.length > 3 && p[0][0] === p.at(-1)![0] && p[0][1] === p.at(-1)![1]; }
 
@@ -73,13 +103,53 @@ export class Obstacles {
   }
 }
 
+interface Segment { ax: number; az: number; bx: number; bz: number; half: number; kind: SurfaceKind; cycleway: boolean }
+
+/** Spatial grid of drawn road ribbons, to look up the surface under the bike. */
+export class Surfaces {
+  private cell = 40;
+  private grid = new Map<string, Segment[]>();
+  add(p: Pt[], width: number, kind: SurfaceKind, cycleway: boolean) {
+    const half = width / 2;
+    for (let n = 0; n < p.length - 1; n++) {
+      const [ax, az] = p[n], [bx, bz] = p[n + 1];
+      const seg: Segment = { ax, az, bx, bz, half, kind, cycleway };
+      const x0 = Math.floor((Math.min(ax, bx) - half) / this.cell), x1 = Math.floor((Math.max(ax, bx) + half) / this.cell);
+      const z0 = Math.floor((Math.min(az, bz) - half) / this.cell), z1 = Math.floor((Math.max(az, bz) + half) / this.cell);
+      for (let i = x0; i <= x1; i++)
+        for (let j = z0; j <= z1; j++) {
+          const k = `${i},${j}`;
+          if (!this.grid.has(k)) this.grid.set(k, []);
+          this.grid.get(k)!.push(seg);
+        }
+    }
+  }
+  /** Surface at (x, z): a fietspad wins (it is drawn on top), else the nearest centreline. Off the roads: pavement. */
+  at(x: number, z: number): SurfaceKind {
+    const list = this.grid.get(`${Math.floor(x / this.cell)},${Math.floor(z / this.cell)}`);
+    if (!list) return 'paving';
+    let best: Segment | undefined, bestD = Infinity;
+    for (const s of list) {
+      const dx = s.bx - s.ax, dz = s.bz - s.az, len2 = dx * dx + dz * dz;
+      const t = len2 ? Math.max(0, Math.min(1, ((x - s.ax) * dx + (z - s.az) * dz) / len2)) : 0;
+      const ex = x - (s.ax + t * dx), ez = z - (s.az + t * dz), d = Math.hypot(ex, ez);
+      if (d > s.half) continue;
+      if (s.cycleway && !best?.cycleway) { best = s; bestD = d; continue; }
+      if (best?.cycleway && !s.cycleway) continue;
+      if (d < bestD) { best = s; bestD = d; }
+    }
+    return best ? best.kind : 'paving';
+  }
+}
+
 export function buildWorld(ways: Way[], scene: THREE.Scene) {
   const buildings: THREE.BufferGeometry[] = [];
-  const roads: THREE.BufferGeometry[] = [];
+  const roads: Record<'asphalt' | 'paving' | 'sett' | 'unpaved', THREE.BufferGeometry[]> = { asphalt: [], paving: [], sett: [], unpaved: [] };
   const bikeLanes: THREE.BufferGeometry[] = [];
   const water: THREE.BufferGeometry[] = [];
   const green: THREE.BufferGeometry[] = [];
   const obstacles = new Obstacles();
+  const surfaces = new Surfaces();
 
   for (const w of ways) {
     const t = w.tags;
@@ -96,8 +166,12 @@ export function buildWorld(ways: Way[], scene: THREE.Scene) {
       g.deleteAttribute('uv');
       buildings.push(g);
       obstacles.add(w.pts);
-    } else if (t.highway && ROAD_WIDTH[t.highway]) {
-      (t.highway === 'cycleway' ? bikeLanes : roads).push(ribbon(w.pts, ROAD_WIDTH[t.highway], t.highway === 'cycleway' ? 0.03 : 0.02));
+    } else if (own(ROAD_WIDTH, t.highway)) {
+      const cycleway = isCycleway(t), width = ROAD_WIDTH[t.highway], kind = surfaceOf(t);
+      surfaces.add(w.pts, width, kind, cycleway);
+      // Fietspaden stay red whatever they are made of; other roads are tinted by surface so cobbles show.
+      const bucket = kind === 'fietspad' || kind === 'asphalt' ? roads.asphalt : kind === 'steps' ? roads.paving : roads[kind];
+      (cycleway ? bikeLanes : bucket).push(ribbon(w.pts, width, cycleway ? 0.03 : 0.02));
     } else if (t.waterway) {
       water.push(ribbon(w.pts, t.waterway === 'river' ? 20 : 14, 0.01));
     } else if (t.natural === 'water' && isClosed(w.pts)) {
@@ -116,10 +190,16 @@ export function buildWorld(ways: Way[], scene: THREE.Scene) {
     scene.add(m);
   };
   add(buildings, new THREE.MeshLambertMaterial({ vertexColors: true }), true);
-  add(roads, new THREE.MeshLambertMaterial({ color: 0x555559 }));
+  // Road buckets overlap at junctions on the same plane: a polygon offset per bucket stops them z-fighting.
+  const roadMat = (color: number, layer: number) =>
+    new THREE.MeshLambertMaterial({ color, polygonOffset: true, polygonOffsetFactor: -layer, polygonOffsetUnits: -layer });
+  add(roads.unpaved, roadMat(0x9b8b6e, 1)); // gravel / sand
+  add(roads.asphalt, roadMat(0x555559, 2));
+  add(roads.paving, roadMat(0x7a6e66, 3));  // klinkers: warm grey brick
+  add(roads.sett, roadMat(0x4e4740, 4));    // dark, worn cobbles
   add(bikeLanes, new THREE.MeshLambertMaterial({ color: 0xa8443a })); // Dutch red asphalt fietspad
   add(water, new THREE.MeshLambertMaterial({ color: 0x3d6f8f }));
   add(green, new THREE.MeshLambertMaterial({ color: 0x5f9a4a }));
 
-  return obstacles;
+  return { obstacles, surfaces };
 }

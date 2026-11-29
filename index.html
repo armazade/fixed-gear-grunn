@@ -9,7 +9,7 @@
     canvas { display: block; }
     #hud { position: fixed; top: 12px; left: 12px; color: #fff; text-shadow: 0 1px 3px #000; pointer-events: none; }
     #speed { font-size: 32px; font-weight: 700; }
-    #cadence, #status { font-size: 14px; }
+    #cadence, #surface, #status { font-size: 14px; }
     #stamina { width: 140px; height: 6px; margin: 6px 0; background: rgba(0,0,0,.35); border-radius: 3px; overflow: hidden; }
     #stamina-fill { height: 100%; width: 100%; background: #f2c230; }
     #stamina-fill.winded { background: #c0504a; }
@@ -21,6 +21,7 @@
   <div id="hud">
     <div id="speed">0 km/h</div>
     <div id="cadence">0 rpm</div>
+    <div id="surface"></div>
     <div id="stamina" title="Sprint stamina"><div id="stamina-fill"></div></div>
     <div id="status">Loading Groningen…</div>
   </div>

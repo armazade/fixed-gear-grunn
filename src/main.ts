@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { loadArea } from './osm';
-import { buildWorld, Obstacles } from './world';
+import { buildWorld, Obstacles, Surfaces } from './world';
 import { buildBike, hitboxOutline } from './bike';
-import { Fixie } from './fixie';
+import { Fixie, SURFACES } from './fixie';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -30,6 +30,7 @@ const bike = buildBike();
 scene.add(bike.root);
 const fixie = new Fixie();
 let obstacles = new Obstacles();
+let surfaces = new Surfaces();
 
 const blocked = (x: number, z: number, h: number) => hitboxOutline(x, z, h).some(([px, pz]) => obstacles.hits(px, pz));
 
@@ -62,7 +63,7 @@ addEventListener('blur', () => keys.clear()); // a key released while the tab is
 const status = document.getElementById('status')!;
 loadArea(1200)
   .then((ways) => {
-    obstacles = buildWorld(ways, scene);
+    ({ obstacles, surfaces } = buildWorld(ways, scene));
     findSpawn();
     if (Math.hypot(fixie.x, fixie.z) < 2) resetBike(); // only move the bike if the rider hasn't left the start yet
     status.textContent = 'Groningen';
@@ -80,6 +81,9 @@ resize();
 const speedEl = document.getElementById('speed')!;
 const cadEl = document.getElementById('cadence')!;
 const staminaEl = document.getElementById('stamina-fill')!;
+const surfaceEl = document.getElementById('surface')!;
+let shownSurface = '';
+let shakePhase = 0;
 const camPos = new THREE.Vector3(0, 3, 6);
 let last = performance.now();
 
@@ -87,6 +91,7 @@ renderer.setAnimationLoop((now) => {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
 
+  fixie.surface = surfaces.at(fixie.x, fixie.z);
   const prevX = fixie.x, prevZ = fixie.z, prevHeading = fixie.heading;
   fixie.update(dt, {
     pedal: keys.has('KeyW') || keys.has('ArrowUp'),
@@ -117,6 +122,18 @@ renderer.setAnimationLoop((now) => {
   const want = new THREE.Vector3(fixie.x, 2.4, fixie.z).addScaledVector(back, 5.5);
   camPos.lerp(want, Math.min(1, dt * 4));
   camera.position.copy(camPos);
+  // Road shake: bumps come faster the faster you ride; strength builds up to ≈20 km/h. Applied after the lerp so
+  // the smoothed chase position is not disturbed.
+  const surf = SURFACES[fixie.surface];
+  shakePhase += Math.abs(fixie.v) * dt * 7;
+  const amp = surf.shake * 0.05 * Math.min(1, Math.abs(fixie.v) / 5.5);
+  if (amp > 0) {
+    camera.position.y += amp * (Math.sin(shakePhase) * 0.5 + Math.sin(shakePhase * 2.7 + 1) * 0.3 + Math.sin(shakePhase * 4.3 + 2) * 0.2);
+    // Sideways along the camera's right axis (perpendicular to `back`), whatever the heading.
+    const side = amp * 0.5 * (Math.sin(shakePhase * 1.9 + 3) * 0.6 + Math.sin(shakePhase * 3.7) * 0.4);
+    camera.position.x += back.z * side;
+    camera.position.z -= back.x * side;
+  }
   camera.lookAt(fixie.x, 1.1, fixie.z);
 
   sun.position.set(fixie.x + 40, 80, fixie.z + 30);
@@ -127,5 +144,6 @@ renderer.setAnimationLoop((now) => {
   cadEl.textContent = `${Math.round(fixie.cadence)} rpm · ${fixie.chainring}×${fixie.cog} · ${fixie.brakes === 'front' ? 'front brake' : 'brakeless'}`;
   staminaEl.style.width = `${fixie.stamina * 100}%`;
   staminaEl.classList.toggle('winded', fixie.winded);
+  if (surf.label !== shownSurface) surfaceEl.textContent = shownSurface = surf.label;
   renderer.render(scene, camera);
 });
