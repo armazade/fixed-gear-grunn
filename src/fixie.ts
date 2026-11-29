@@ -10,8 +10,8 @@ export interface FixieInput {
   brake: boolean;
 }
 
-// Cadence where rider push fades to zero. Normal riding settles at a relaxed cadence (≈24 km/h on 48×17);
-// a sprint spins up to ≈140 rpm (≈41 km/h on 48×17). Both scale with the gear ratio.
+// Cadence where rider push fades to zero. Against drag, normal riding settles at ≈69 rpm (≈24 km/h on 48×17)
+// and a sprint at ≈114 rpm (≈41 km/h on 48×17). Both speeds scale with the gear ratio.
 const CRUISE_RPM = 74;
 const SPRINT_RPM = 140;
 const SPRINT_SECONDS = 6;      // full stamina bar lasts this long flat out
@@ -71,7 +71,7 @@ export class Fixie {
       return;
     }
 
-    if (input.pedal || this.sprinting) {
+    if (input.pedal || input.sprint) { // winded on SHIFT alone: fall back to normal pedalling
       // Rider push falls off as cadence rises towards the limit. A higher gear = more speed, less push.
       const limit = this.sprinting ? SPRINT_RPM : CRUISE_RPM;
       force += Math.max(0, 260 * (1 - rpm / limit)) * (2.8 / this.ratio);
@@ -85,24 +85,24 @@ export class Fixie {
       // Locked rear wheel slides; rear carries ~60% of the weight on a tyre with µ≈0.6.
       force -= this.mass * g * 0.6 * 0.6;
     }
-    const braking = this.brakes === 'front' && input.brake && this.v > 0;
+    const braking = this.brakes === 'front' && input.brake;
     if (braking) {
-      this.brakeHeld += dt;
+      this.brakeHeld += dt;  // the squeeze builds until the lever is released, even if the wheel stops
       const decel = Math.min(BRAKE_MAX, BRAKE_MIN + BRAKE_RAMP * this.brakeHeld);
       if (decel > FLIP_DECEL && this.v > FLIP_SPEED) {
         this.crashed = CRASH_SECONDS;
         this.v = 0; this.skidding = false; this.brakeHeld = 0;
         return;
       }
-      force -= this.mass * decel;
+      if (this.v > 0) force -= this.mass * decel;
     } else {
       this.brakeHeld = 0;
     }
     const drag = 0.5 * 1.2 * 0.5 * this.v * Math.abs(this.v); // air, CdA ≈ 0.5 upright
     const rolling = this.mass * g * 0.006 * Math.sign(this.v);
     this.v += ((force - drag - rolling) / this.mass) * dt;
-    if (braking && this.v < 0) this.v = 0;  // a brake stops the wheel, it does not push you backwards
-    if (!input.pedal && !input.resist && !this.sprinting && Math.abs(this.v) < 0.05) this.v = 0;
+    if (braking && this.v < 0) this.v = 0;  // a held brake stops the wheel: no pushing or rolling backwards
+    if (!input.pedal && !input.resist && !input.sprint && Math.abs(this.v) < 0.05) this.v = 0;
     this.v = Math.max(-1.5, this.v);
 
     // Steering: less lock at speed; a skid makes the rear slide out a bit.
