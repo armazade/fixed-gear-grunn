@@ -3,10 +3,19 @@ import { project, bboxAround } from './geo';
 export type Pt = [number, number];
 export interface Way { tags: Record<string, string>; pts: Pt[] }
 
+// Public Overpass instances, tried in order. Any one can be overloaded (502) or stall without answering.
 const ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
 ];
+// The query may run 60 s server-side, then ≈21 MB must download: past 90 s a server is treated as stalled.
+const FETCH_TIMEOUT_MS = 90_000;
+// When every server fails, wait this long (s) before the next round; after the last round, give up.
+const RETRY_WAITS = [15, 30];
+
+export type StatusFn = (message: string) => void;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Cached form of one way: every tag, raw lat/lon pairs. Projection happens on load, so changing `geo.ts` or reading
@@ -57,7 +66,7 @@ function isStored(x: unknown): x is StoredWay[] {
     x.every((w) => w && w.tags !== null && typeof w.tags === 'object' && w.ll instanceof Float64Array && w.ll.length % 2 === 0);
 }
 
-async function fetchArea(radiusM: number): Promise<StoredWay[]> {
+async function fetchArea(radiusM: number, onStatus: StatusFn): Promise<StoredWay[]> {
   const [s, w, n, e] = bboxAround(radiusM);
   const bb = `${s},${w},${n},${e}`;
   const q = `[out:json][timeout:60];(
@@ -69,18 +78,32 @@ async function fetchArea(radiusM: number): Promise<StoredWay[]> {
     way["landuse"~"grass|park"](${bb});
   );out geom;`;
   let json: any, lastErr: unknown;
-  for (const url of ENDPOINTS) {
-    try {
-      const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q) });
-      if (!res.ok) throw new Error(`${res.status}`);
-      const body = await res.json();
-      // A timed-out or out-of-memory query still answers 200, with a `remark` and partial elements: never use it.
-      if (body.remark || !Array.isArray(body.elements) || !body.elements.length) throw new Error(body.remark ?? 'no elements');
-      json = body;
-      break;
-    } catch (err) { lastErr = err; }
+  for (let round = 0; !json; round++) {
+    for (const url of ENDPOINTS) {
+      const host = new URL(url).host;
+      onStatus(`Downloading map from OpenStreetMap (${host}), first visit can take a minute…`);
+      try {
+        const res = await fetch(url, {
+          method: 'POST', body: 'data=' + encodeURIComponent(q), signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const body = await res.json();
+        // A timed-out or out-of-memory query still answers 200, with a `remark` and partial elements: never use it.
+        if (body.remark || !Array.isArray(body.elements) || !body.elements.length) throw new Error(body.remark ?? 'no elements');
+        json = body;
+        break;
+      } catch (err) {
+        lastErr = err;
+        console.warn(`Overpass ${host} failed`, err);
+      }
+    }
+    if (json) break;
+    if (round >= RETRY_WAITS.length) throw lastErr;
+    for (let s = RETRY_WAITS[round]; s > 0; s--) {
+      onStatus(`Map servers are busy, retrying in ${s} s…`);
+      await sleep(1000);
+    }
   }
-  if (!json) throw lastErr;
   return (json.elements as any[])
     .filter((el) => el.type === 'way' && el.geometry)
     .map((el) => ({
@@ -90,7 +113,7 @@ async function fetchArea(radiusM: number): Promise<StoredWay[]> {
 }
 
 /** Fetches buildings, roads, water and green areas around the origin, cached in IndexedDB. */
-export async function loadArea(radiusM: number): Promise<Way[]> {
+export async function loadArea(radiusM: number, onStatus: StatusFn = () => {}): Promise<Way[]> {
   dropLocalStorageCache();
   const key = `osm-v${CACHE_VERSION}-${radiusM}`;
   // A cache that can't be read or written never blocks the game: it just fetches, as without a cache.
@@ -101,7 +124,7 @@ export async function loadArea(radiusM: number): Promise<Way[]> {
   let ways: StoredWay[];
   if (isStored(cached)) ways = cached;
   else {
-    const fresh = ways = await fetchArea(radiusM);
+    const fresh = ways = await fetchArea(radiusM, onStatus);
     idb('readwrite', (s) => s.put(fresh, key)).catch((err) => console.warn('OSM cache write failed', err));
   }
   return ways.map((w) => {

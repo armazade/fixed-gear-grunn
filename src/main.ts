@@ -60,14 +60,14 @@ addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => keys.clear()); // a key released while the tab is unfocused never fires keyup
 
 const status = document.getElementById('status')!;
-loadArea(1200)
+loadArea(1200, (message) => { status.textContent = message; })
   .then((ways) => {
     obstacles = buildWorld(ways, scene);
     findSpawn();
     if (Math.hypot(fixie.x, fixie.z) < 2) resetBike(); // only move the bike if the rider hasn't left the start yet
     status.textContent = 'Groningen';
   })
-  .catch((err) => { status.textContent = 'Could not load map data: ' + err; });
+  .catch((err) => { status.textContent = `Could not load map data (${err}). Reload to try again.`; });
 
 function resize() {
   renderer.setSize(innerWidth, innerHeight);
