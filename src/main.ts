@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { loadArea } from './osm';
 import { buildWorld, Obstacles } from './world';
-import { buildBike } from './bike';
+import { buildBike, hitboxOutline } from './bike';
 import { Fixie } from './fixie';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -35,6 +35,7 @@ const keys = new Set<string>();
 addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (e.code === 'KeyR') { fixie.x = 0; fixie.z = 0; fixie.v = 0; fixie.heading = 0; }
+  if (e.code === 'KeyH') bike.hitbox.visible = !bike.hitbox.visible;
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
 
@@ -60,7 +61,7 @@ renderer.setAnimationLoop((now) => {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
 
-  const prevX = fixie.x, prevZ = fixie.z;
+  const prevX = fixie.x, prevZ = fixie.z, prevHeading = fixie.heading;
   fixie.update(dt, {
     pedal: keys.has('KeyW') || keys.has('ArrowUp'),
     resist: keys.has('KeyS') || keys.has('ArrowDown'),
@@ -68,18 +69,17 @@ renderer.setAnimationLoop((now) => {
     right: keys.has('KeyD') || keys.has('ArrowRight'),
     skid: keys.has('Space'),
   });
-  // Front of the bike hitting a wall: stop dead.
-  const fx = fixie.x - Math.sin(fixie.heading) * 0.9 * Math.sign(fixie.v || 1);
-  const fz = fixie.z - Math.cos(fixie.heading) * 0.9 * Math.sign(fixie.v || 1);
-  if (obstacles.hits(fx, fz)) { fixie.x = prevX; fixie.z = prevZ; fixie.v = 0; }
+  // Any part of the bike + rider footprint hitting a wall: stop dead. If the previous pose was already
+  // inside a building (e.g. a reset onto one), let the rider move so they can get out.
+  const blocked = (x: number, z: number, h: number) => hitboxOutline(x, z, h).some(([px, pz]) => obstacles.hits(px, pz));
+  if (blocked(fixie.x, fixie.z, fixie.heading) && !blocked(prevX, prevZ, prevHeading)) {
+    fixie.x = prevX; fixie.z = prevZ; fixie.heading = prevHeading; fixie.v = 0;
+  }
 
   bike.root.position.set(fixie.x, 0, fixie.z);
   bike.root.rotation.set(0, fixie.heading, 0);
   bike.root.rotateZ(fixie.lean);
-  bike.fork.rotation.y = fixie.steer;
-  bike.front.rotation.x = -fixie.wheelAngle;
-  bike.rear.rotation.x = -fixie.wheelAngle;
-  bike.crank.rotation.x = -fixie.crank;
+  bike.pose(fixie);
 
   // Chase camera
   const back = new THREE.Vector3(Math.sin(fixie.heading), 0, Math.cos(fixie.heading));
