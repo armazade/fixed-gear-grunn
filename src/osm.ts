@@ -9,8 +9,10 @@ const ENDPOINTS = [
   'https://overpass.kumi.systems/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
 ];
-// The query may run 60 s server-side, then ≈21 MB must download: past 90 s a server is treated as stalled.
-const FETCH_TIMEOUT_MS = 90_000;
+// The query may run 60 s server-side: no answer within 90 s means the server is stalled. Once it answers, the ≈21 MB
+// download gets its own, longer limit so slow connections still finish.
+const HEADERS_TIMEOUT_MS = 90_000;
+const BODY_TIMEOUT_MS = 180_000;
 // When every server fails, wait this long (s) before the next round; after the last round, give up.
 const RETRY_WAITS = [15, 30];
 
@@ -82,12 +84,18 @@ async function fetchArea(radiusM: number, onStatus: StatusFn): Promise<StoredWay
     for (const url of ENDPOINTS) {
       const host = new URL(url).host;
       onStatus(`Downloading map from OpenStreetMap (${host}), first visit can take a minute…`);
+      // AbortController + setTimeout rather than AbortSignal.timeout, which iOS 15 Safari lacks.
+      const abort = new AbortController();
+      let timer = setTimeout(() => abort.abort(new Error(`no answer in ${HEADERS_TIMEOUT_MS / 1000} s`)), HEADERS_TIMEOUT_MS);
       try {
-        const res = await fetch(url, {
-          method: 'POST', body: 'data=' + encodeURIComponent(q), signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-        });
+        const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), signal: abort.signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const body = await res.json();
+        clearTimeout(timer);
+        timer = setTimeout(() => abort.abort(new Error(`download took over ${BODY_TIMEOUT_MS / 1000} s`)), BODY_TIMEOUT_MS);
+        const body = await res.json().catch((err) => {
+          if (abort.signal.aborted) throw abort.signal.reason;
+          throw new Error(`${host} sent no map data (HTTP ${res.status})`, { cause: err }); // e.g. an HTML error page
+        });
         // A timed-out or out-of-memory query still answers 200, with a `remark` and partial elements: never use it.
         if (body.remark || !Array.isArray(body.elements) || !body.elements.length) throw new Error(body.remark ?? 'no elements');
         json = body;
@@ -95,12 +103,14 @@ async function fetchArea(radiusM: number, onStatus: StatusFn): Promise<StoredWay
       } catch (err) {
         lastErr = err;
         console.warn(`Overpass ${host} failed`, err);
+      } finally {
+        clearTimeout(timer);
       }
     }
     if (json) break;
     if (round >= RETRY_WAITS.length) throw lastErr;
-    for (let s = RETRY_WAITS[round]; s > 0; s--) {
-      onStatus(`Map servers are busy, retrying in ${s} s…`);
+    for (let sec = RETRY_WAITS[round]; sec > 0; sec--) {
+      onStatus(`Map servers are busy, retrying in ${sec} s…`);
       await sleep(1000);
     }
   }
