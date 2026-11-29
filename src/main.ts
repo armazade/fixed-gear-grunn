@@ -47,13 +47,14 @@ function findSpawn() {
     }
   }
 }
-function resetBike() { fixie.x = spawn.x; fixie.z = spawn.z; fixie.v = 0; fixie.heading = 0; }
+function resetBike() { fixie.x = spawn.x; fixie.z = spawn.z; fixie.v = 0; fixie.heading = 0; fixie.recover(); }
 
 const keys = new Set<string>();
 addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (e.code === 'KeyR') resetBike();
   if (e.code === 'KeyH') bike.hitbox.visible = !bike.hitbox.visible;
+  if (e.code === 'KeyB' && !e.repeat) fixie.brakes = fixie.brakes === 'none' ? 'front' : 'none';
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => keys.clear()); // a key released while the tab is unfocused never fires keyup
@@ -78,6 +79,7 @@ resize();
 
 const speedEl = document.getElementById('speed')!;
 const cadEl = document.getElementById('cadence')!;
+const staminaEl = document.getElementById('stamina-fill')!;
 const camPos = new THREE.Vector3(0, 3, 6);
 let last = performance.now();
 
@@ -92,6 +94,8 @@ renderer.setAnimationLoop((now) => {
     left: keys.has('KeyA') || keys.has('ArrowLeft'),
     right: keys.has('KeyD') || keys.has('ArrowRight'),
     skid: keys.has('Space'),
+    sprint: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+    brake: keys.has('KeyF'),
   });
   // Any part of the bike + rider footprint hitting a wall: stop dead. If the previous pose was already
   // inside a building (e.g. a reset onto one), let the rider move so they can get out.
@@ -102,6 +106,10 @@ renderer.setAnimationLoop((now) => {
   bike.root.position.set(fixie.x, 0, fixie.z);
   bike.root.rotation.set(0, fixie.heading, 0);
   bike.root.rotateZ(fixie.lean);
+  if (fixie.pitch) {
+    // Over the bars: tip forward around the front tyre's contact patch.
+    bike.root.translateZ(-0.5).rotateX(-fixie.pitch).translateZ(0.5);
+  }
   bike.pose(fixie);
 
   // Chase camera
@@ -114,7 +122,10 @@ renderer.setAnimationLoop((now) => {
   sun.position.set(fixie.x + 40, 80, fixie.z + 30);
   sun.target.position.set(fixie.x, 0, fixie.z);
 
-  speedEl.textContent = `${Math.round(Math.abs(fixie.v) * 3.6)} km/h${fixie.skidding ? ' · SKID' : ''}`;
-  cadEl.textContent = `${Math.round(fixie.cadence)} rpm · ${fixie.chainring}×${fixie.cog}`;
+  const flag = fixie.crashed > 0 ? ' · OVER THE BARS' : fixie.skidding ? ' · SKID' : fixie.sprinting ? ' · SPRINT' : '';
+  speedEl.textContent = `${Math.round(Math.abs(fixie.v) * 3.6)} km/h${flag}`;
+  cadEl.textContent = `${Math.round(fixie.cadence)} rpm · ${fixie.chainring}×${fixie.cog} · ${fixie.brakes === 'front' ? 'front brake' : 'brakeless'}`;
+  staminaEl.style.width = `${fixie.stamina * 100}%`;
+  staminaEl.classList.toggle('winded', fixie.winded);
   renderer.render(scene, camera);
 });
