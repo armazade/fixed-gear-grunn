@@ -19,14 +19,22 @@ const SURFACE_TAG: Record<string, SurfaceKind> = {
 };
 // No (known) surface tag: Groningen's pedestrian streets, woonerven and pavements are mostly klinkers.
 const SURFACE_DEFAULT: Record<string, SurfaceKind> = {
-  pedestrian: 'paving', living_street: 'paving', footway: 'paving', path: 'paving', steps: 'steps',
+  pedestrian: 'paving', living_street: 'paving', footway: 'paving', path: 'paving',
 };
+
+/** Own-key lookup: OSM values are free text, and `surface=constructor` must not hit Object.prototype. */
+const own = <T>(table: Record<string, T>, key: string | undefined) =>
+  key !== undefined && Object.hasOwn(table, key) ? table[key] : undefined;
+
+/** A fietspad: a cycleway, or the common Dutch `highway=path` + `bicycle=designated`. */
+const isCycleway = (tags: Record<string, string>) =>
+  tags.highway === 'cycleway' || (tags.highway === 'path' && tags.bicycle === 'designated');
 
 /** What a highway way rides like, from its road type and `surface` tag. */
 export function surfaceOf(tags: Record<string, string>): SurfaceKind {
   if (tags.highway === 'steps') return 'steps';
-  const kind = SURFACE_TAG[tags.surface ?? ''] ?? SURFACE_DEFAULT[tags.highway] ?? 'asphalt';
-  return kind === 'asphalt' && tags.highway === 'cycleway' ? 'fietspad' : kind;
+  const kind = own(SURFACE_TAG, tags.surface) ?? (isCycleway(tags) ? 'asphalt' : own(SURFACE_DEFAULT, tags.highway)) ?? 'asphalt';
+  return kind === 'asphalt' && isCycleway(tags) ? 'fietspad' : kind;
 }
 
 function isClosed(p: Pt[]) { return p.length > 3 && p[0][0] === p.at(-1)![0] && p[0][1] === p.at(-1)![1]; }
@@ -158,8 +166,8 @@ export function buildWorld(ways: Way[], scene: THREE.Scene) {
       g.deleteAttribute('uv');
       buildings.push(g);
       obstacles.add(w.pts);
-    } else if (t.highway && ROAD_WIDTH[t.highway]) {
-      const cycleway = t.highway === 'cycleway', width = ROAD_WIDTH[t.highway], kind = surfaceOf(t);
+    } else if (own(ROAD_WIDTH, t.highway)) {
+      const cycleway = isCycleway(t), width = ROAD_WIDTH[t.highway], kind = surfaceOf(t);
       surfaces.add(w.pts, width, kind, cycleway);
       // Fietspaden stay red whatever they are made of; other roads are tinted by surface so cobbles show.
       const bucket = kind === 'fietspad' || kind === 'asphalt' ? roads.asphalt : kind === 'steps' ? roads.paving : roads[kind];
@@ -182,10 +190,13 @@ export function buildWorld(ways: Way[], scene: THREE.Scene) {
     scene.add(m);
   };
   add(buildings, new THREE.MeshLambertMaterial({ vertexColors: true }), true);
-  add(roads.asphalt, new THREE.MeshLambertMaterial({ color: 0x555559 }));
-  add(roads.paving, new THREE.MeshLambertMaterial({ color: 0x7a6e66 }));  // klinkers: warm grey brick
-  add(roads.sett, new THREE.MeshLambertMaterial({ color: 0x4e4740 }));    // dark, worn cobbles
-  add(roads.unpaved, new THREE.MeshLambertMaterial({ color: 0x9b8b6e })); // gravel / sand
+  // Road buckets overlap at junctions on the same plane: a polygon offset per bucket stops them z-fighting.
+  const roadMat = (color: number, layer: number) =>
+    new THREE.MeshLambertMaterial({ color, polygonOffset: true, polygonOffsetFactor: -layer, polygonOffsetUnits: -layer });
+  add(roads.unpaved, roadMat(0x9b8b6e, 1)); // gravel / sand
+  add(roads.asphalt, roadMat(0x555559, 2));
+  add(roads.paving, roadMat(0x7a6e66, 3));  // klinkers: warm grey brick
+  add(roads.sett, roadMat(0x4e4740, 4));    // dark, worn cobbles
   add(bikeLanes, new THREE.MeshLambertMaterial({ color: 0xa8443a })); // Dutch red asphalt fietspad
   add(water, new THREE.MeshLambertMaterial({ color: 0x3d6f8f }));
   add(green, new THREE.MeshLambertMaterial({ color: 0x5f9a4a }));

@@ -129,7 +129,10 @@ renderer.setAnimationLoop((now) => {
   const amp = surf.shake * 0.05 * Math.min(1, Math.abs(fixie.v) / 5.5);
   if (amp > 0) {
     camera.position.y += amp * (Math.sin(shakePhase) * 0.5 + Math.sin(shakePhase * 2.7 + 1) * 0.3 + Math.sin(shakePhase * 4.3 + 2) * 0.2);
-    camera.position.x += amp * 0.5 * (Math.sin(shakePhase * 1.9 + 3) * 0.6 + Math.sin(shakePhase * 3.7) * 0.4);
+    // Sideways along the camera's right axis (perpendicular to `back`), whatever the heading.
+    const side = amp * 0.5 * (Math.sin(shakePhase * 1.9 + 3) * 0.6 + Math.sin(shakePhase * 3.7) * 0.4);
+    camera.position.x += back.z * side;
+    camera.position.z -= back.x * side;
   }
   camera.lookAt(fixie.x, 1.1, fixie.z);
 
