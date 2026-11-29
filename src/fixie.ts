@@ -2,6 +2,22 @@ import { WHEEL_R } from './bike';
 
 export type Brakes = 'none' | 'front';
 
+export type SurfaceKind = 'fietspad' | 'asphalt' | 'paving' | 'sett' | 'unpaved' | 'steps';
+
+/**
+ * How each surface rides. `crr` is the rolling-resistance coefficient. `rpm` scales the cadence where push fades
+ * out: on rough ground you can't spin smoothly, so it is what really slows you (rolling resistance alone barely
+ * moves top speed against the steep push curve). `shake` is the camera shake at speed, 0..~1.5.
+ */
+export const SURFACES: Record<SurfaceKind, { label: string; crr: number; rpm: number; shake: number }> = {
+  fietspad: { label: 'fietspad', crr: 0.004, rpm: 1, shake: 0 },       // smooth red asphalt
+  asphalt: { label: 'asphalt', crr: 0.006, rpm: 1, shake: 0 },          // the baseline the speed tuning was done on
+  paving: { label: 'paving', crr: 0.009, rpm: 0.92, shake: 0.25 },      // klinkers/tiles: ≈22 km/h cruise
+  sett: { label: 'cobbles', crr: 0.02, rpm: 0.7, shake: 1 },            // ≈17 km/h cruise, ≈29 km/h sprint
+  unpaved: { label: 'gravel', crr: 0.015, rpm: 0.8, shake: 0.5 },
+  steps: { label: 'steps', crr: 0.05, rpm: 0.4, shake: 1.5 },
+};
+
 export interface FixieInput {
   pedal: boolean; resist: boolean; left: boolean; right: boolean; skid: boolean;
   /** Pedal flat out; implies `pedal`. Limited by `stamina`. */
@@ -10,8 +26,8 @@ export interface FixieInput {
   brake: boolean;
 }
 
-// Cadence where rider push fades to zero. Against drag, normal riding settles at ≈69 rpm (≈24 km/h on 48×17)
-// and a sprint at ≈114 rpm (≈41 km/h on 48×17). Both speeds scale with the gear ratio.
+// Cadence where rider push fades to zero. Against drag on asphalt, normal riding settles at ≈69 rpm (≈24 km/h on
+// 48×17) and a sprint at ≈114 rpm (≈41 km/h on 48×17). Both speeds scale with the gear ratio and the surface.
 const CRUISE_RPM = 74;
 const SPRINT_RPM = 140;
 const SPRINT_SECONDS = 6;      // full stamina bar lasts this long flat out
@@ -34,6 +50,8 @@ export class Fixie {
   chainring = 48; cog = 17;        // gear ratio 2.82, a classic city fixie gear
   mass = 85;                       // rider + bike, kg
   brakes: Brakes = 'none';
+  /** Ground under the bike, set by the caller every frame. */
+  surface: SurfaceKind = 'asphalt';
 
   stamina = 1;                     // 0..1, drained by sprinting
   /** Ran out of stamina; no sprint until it recovers to SPRINT_REARM. */
@@ -52,6 +70,7 @@ export class Fixie {
 
   update(dt: number, input: FixieInput) {
     const g = 9.81;
+    const surf = SURFACES[this.surface];
     const rpm = Math.abs(this.cadence);
     let force = 0;
 
@@ -73,7 +92,7 @@ export class Fixie {
 
     if (input.pedal || input.sprint) { // winded on SHIFT alone: fall back to normal pedalling
       // Rider push falls off as cadence rises towards the limit. A higher gear = more speed, less push.
-      const limit = this.sprinting ? SPRINT_RPM : CRUISE_RPM;
+      const limit = (this.sprinting ? SPRINT_RPM : CRUISE_RPM) * surf.rpm;
       force += Math.max(0, 260 * (1 - rpm / limit)) * (2.8 / this.ratio);
     }
     if (input.resist) {
@@ -99,7 +118,7 @@ export class Fixie {
       this.brakeHeld = 0;
     }
     const drag = 0.5 * 1.2 * 0.5 * this.v * Math.abs(this.v); // air, CdA ≈ 0.5 upright
-    const rolling = this.mass * g * 0.006 * Math.sign(this.v);
+    const rolling = this.mass * g * surf.crr * Math.sign(this.v);
     this.v += ((force - drag - rolling) / this.mass) * dt;
     if (braking && this.v < 0) this.v = 0;  // a held brake stops the wheel: no pushing or rolling backwards
     if (!input.pedal && !input.resist && !input.sprint && Math.abs(this.v) < 0.05) this.v = 0;
