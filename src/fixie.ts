@@ -57,8 +57,10 @@ export class Fixie {
   /** Ran out of stamina; no sprint until it recovers to SPRINT_REARM. */
   winded = false;
   sprinting = false;
-  /** Seconds left of an over-the-bars crash; input is ignored meanwhile. */
+  /** Seconds left of a crash (over the bars, or a botched kerb hop); input is ignored meanwhile. */
   crashed = 0;
+  /** What the last crash was, for the HUD. */
+  crashCause = 'OVER THE BARS';
   private brakeHeld = 0;
 
   get ratio() { return this.chainring / this.cog; }
@@ -66,6 +68,12 @@ export class Fixie {
   get cadence() { return (this.v / (2 * Math.PI * WHEEL_R)) * 60 / this.ratio; }
 
   /** Back on the bike: full stamina, no crash in progress. */
+  /** Off the bike: lies in a heap for CRASH_SECONDS. */
+  crash(cause = 'OVER THE BARS') {
+    this.crashed = CRASH_SECONDS; this.crashCause = cause;
+    this.v = 0; this.skidding = false; this.brakeHeld = 0;
+  }
+
   recover() { this.stamina = 1; this.winded = false; this.crashed = 0; this.brakeHeld = 0; this.steer = 0; }
 
   update(dt: number, input: FixieInput) {
@@ -109,8 +117,7 @@ export class Fixie {
       this.brakeHeld += dt;  // the squeeze builds until the lever is released, even if the wheel stops
       const decel = Math.min(BRAKE_MAX, BRAKE_MIN + BRAKE_RAMP * this.brakeHeld);
       if (decel > FLIP_DECEL && this.v > FLIP_SPEED) {
-        this.crashed = CRASH_SECONDS;
-        this.v = 0; this.skidding = false; this.brakeHeld = 0;
+        this.crash();
         return;
       }
       if (this.v > 0) force -= this.mass * decel;

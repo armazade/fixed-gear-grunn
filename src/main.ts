@@ -6,6 +6,7 @@ import { TileStreamer } from './stream';
 import { Traffic } from './traffic';
 import { buildBike, hitboxOutline } from './bike';
 import { Fixie, SURFACES } from './fixie';
+import { klinkerTexture } from './textures';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
@@ -118,9 +119,16 @@ function buildComposer() {
   return c;
 }
 
-// The ground follows the bike (see the loop), so it never runs out however far the map streams.
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshStandardMaterial({ color: 0x8a8a80, roughness: 0.95 }));
-ground.rotation.x = -Math.PI / 2;
+// The ground follows the bike (see the loop), so it never runs out however far the map streams. Off the mapped
+// ways the city floor is faded klinker; UVs are in metres like the streets', and the plane moves in whole texture
+// tiles so the pattern stays put under the rider.
+const GROUND_TILE = 3.2; // klinker texture repeat, m
+const groundGeo = new THREE.PlaneGeometry(4000, 4000).rotateX(-Math.PI / 2);
+{
+  const p = groundGeo.attributes.position, uv = groundGeo.attributes.uv;
+  for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i), p.getZ(i));
+}
+const ground = new THREE.Mesh(groundGeo, new THREE.MeshStandardMaterial({ map: klinkerTexture(), color: 0xb4aca4, roughness: 0.95 }));
 ground.receiveShadow = true;
 scene.add(ground);
 
@@ -149,6 +157,21 @@ function findSpawn() {
   }
 }
 function resetBike() { fixie.x = spawn.x; fixie.z = spawn.z; fixie.v = 0; fixie.heading = 0; fixie.recover(); }
+
+// Kerbs: riding up one jolts and slows you; hitting it square at speed is a failed bunny hop. Riding down is fine.
+const KERB_STEP = 0.06;      // m of rise between two frames that counts as hitting a kerb (ramps rise slower)
+const HOP_FAIL_SPEED = 5.5;  // m/s (≈20 km/h)
+let jolt = 0;                // camera dip after a kerb hit, 1 → 0
+function kerbCheck(prevX: number, prevZ: number) {
+  if (fixie.v < 0.5 || fixie.crashed > 0) return;
+  const before = surfaces.kerbAt(prevX, prevZ)?.h ?? 0, now = surfaces.kerbAt(fixie.x, fixie.z);
+  if (!now || now.h - before < KERB_STEP) return;
+  // Angle to the kerb line: |cos| near 0 means riding straight at it.
+  const along = Math.abs(-Math.sin(fixie.heading) * now.dx - Math.cos(fixie.heading) * now.dz);
+  if (along < 0.5 && fixie.v > HOP_FAIL_SPEED) { fixie.crash('KERB!'); return; }
+  fixie.v *= Math.max(0.6, 0.85 - fixie.v * 0.03); // a harder knock the faster you hit it
+  jolt = 1;
+}
 
 const keys = new Set<string>();
 addEventListener('keydown', (e) => {
@@ -235,10 +258,12 @@ renderer.setAnimationLoop((now) => {
   if (blocked(fixie.x, fixie.z, fixie.heading) && !blocked(prevX, prevZ, prevHeading)) {
     fixie.x = prevX; fixie.z = prevZ; fixie.heading = prevHeading; fixie.v = 0;
   }
+  kerbCheck(prevX, prevZ);
+  jolt = Math.max(0, jolt - dt * 5);
 
   if (mapReady) streamer.update(fixie.x, fixie.z, now / 1000);
   traffic.update(dt, fixie);
-  ground.position.set(fixie.x, 0, fixie.z);
+  ground.position.set(Math.round(fixie.x / GROUND_TILE) * GROUND_TILE, 0, Math.round(fixie.z / GROUND_TILE) * GROUND_TILE);
 
   // Ride over bridge humps: the bike follows the deck height (looks only; the riding model stays flat).
   const deck = surfaces.heightAt(fixie.x, fixie.z);
@@ -271,6 +296,7 @@ renderer.setAnimationLoop((now) => {
     camera.position.x += back.z * side;
     camera.position.z -= back.x * side;
   }
+  camera.position.y -= 0.08 * jolt * jolt;
   // Aim a bit ahead of the bike so it sits in the lower third of the frame.
   camera.lookAt(fixie.x - back.x * 2, bikeY + 1.0, fixie.z - back.z * 2);
   // Slight FOV widening at speed for a sense of pace; eased so it doesn't pump on every pedal stroke.
@@ -283,7 +309,7 @@ renderer.setAnimationLoop((now) => {
   followSun(fixie.x, fixie.z);
   sky.position.copy(camera.position);
 
-  const flag = fixie.crashed > 0 ? ' · OVER THE BARS' : fixie.skidding ? ' · SKID' : fixie.sprinting ? ' · SPRINT' : '';
+  const flag = fixie.crashed > 0 ? ` · ${fixie.crashCause}` : fixie.skidding ? ' · SKID' : fixie.sprinting ? ' · SPRINT' : '';
   speedEl.textContent = `${Math.round(Math.abs(fixie.v) * 3.6)} km/h${flag}`;
   cadEl.textContent = `${Math.round(fixie.cadence)} rpm · ${fixie.brakes === 'front' ? 'front brake' : 'brakeless'}`;
   const gear = `${fixie.chainring}×${fixie.cog} = ${fixie.ratio.toFixed(2)}`;
