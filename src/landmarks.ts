@@ -131,7 +131,7 @@ export function buildMartinitoren(footprint: Pt[]): THREE.Mesh {
   // the edge direction, since three.js turns +x towards -z for positive angles).
   merged.rotateY(-angle);
   merged.translate(cx, 0, cz);
-  const mesh = new THREE.Mesh(merged, new THREE.MeshLambertMaterial({ vertexColors: true }));
+  const mesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }));
   mesh.castShadow = mesh.receiveShadow = true;
   mesh.userData.ownGeometry = true;
   mesh.name = 'Martinitoren';

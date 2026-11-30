@@ -6,27 +6,120 @@ import { TileStreamer } from './stream';
 import { Traffic } from './traffic';
 import { buildBike, hitboxOutline } from './bike';
 import { Fixie, SURFACES } from './fixie';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.9;
 renderer.shadowMap.enabled = true;
+// PCFSoftShadowMap is gone in three r187; PCF with a blur radius gives the same soft edge.
+renderer.shadowMap.type = THREE.PCFShadowMap;
 document.body.prepend(renderer.domElement);
 
+const FOG = 0xb4cbdc; // hazy horizon: the sky dome fades into exactly this, so far streets dissolve into the sky
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x9cc3e0);
-scene.fog = new THREE.Fog(0x9cc3e0, 150, 900);
+scene.background = new THREE.Color(FOG);
+scene.fog = new THREE.Fog(FOG, 150, 900);
 const BASE_FOV = 62;
 const camera = new THREE.PerspectiveCamera(BASE_FOV, 1, 0.1, 2000);
 
-scene.add(new THREE.HemisphereLight(0xdfefff, 0x445533, 1.4));
-const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+// Gradient sky dome: a back-faced sphere that rides with the camera. Zenith blue → fog colour at the horizon
+// → a dull ground tone below it (only seen in the reflections baked from it).
+const sky = new THREE.Mesh(
+  new THREE.SphereGeometry(1500, 32, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    uniforms: {
+      zenith: { value: new THREE.Color(0x4f86c0) },
+      horizon: { value: new THREE.Color(FOG) },
+      below: { value: new THREE.Color(0x6d7068) },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_Position.z = gl_Position.w; // always on the far plane
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 zenith, horizon, below;
+      varying vec3 vDir;
+      void main() {
+        float h = vDir.y;
+        vec3 c = h > 0.0 ? mix(horizon, zenith, pow(h, 0.55)) : mix(horizon, below, smoothstep(0.0, 0.15, -h));
+        gl_FragColor = vec4(c, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  }),
+);
+sky.renderOrder = -1;
+sky.frustumCulled = false;
+scene.add(sky);
+
+// Bake the sky once into an environment map: gives the standard materials soft sky light and the canals a reflection.
+{
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const skyScene = new THREE.Scene();
+  skyScene.add(sky.clone());
+  scene.environment = pmrem.fromScene(skyScene, 0, 0.1, 2000).texture;
+  scene.environmentIntensity = 0.35;
+  pmrem.dispose();
+}
+
+// Warm low-ish sun, cool sky fill from above and a warm bounce from the brick below.
+scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x6b5a48, 1.1));
+const SUN_DIR = new THREE.Vector3(40, 80, 30).normalize();
+const sun = new THREE.DirectionalLight(0xffe7c4, 2.6);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, far: 300 });
+const SHADOW_HALF = 60, SHADOW_RES = 2048;
+sun.shadow.mapSize.set(SHADOW_RES, SHADOW_RES);
+sun.shadow.radius = 3;
+sun.shadow.bias = -0.0002;
+sun.shadow.normalBias = 0.04; // stops acne on the big flat roads and facades
+Object.assign(sun.shadow.camera, { left: -SHADOW_HALF, right: SHADOW_HALF, top: SHADOW_HALF, bottom: -SHADOW_HALF, near: 1, far: 300 });
 scene.add(sun, sun.target);
 
+// The shadow camera follows the bike, but only in whole shadow-map texels (measured in the light's own frame),
+// so the shadow edges stay put instead of shimmering as the rider moves.
+const sunRight = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), SUN_DIR).normalize();
+const sunUp = new THREE.Vector3().crossVectors(SUN_DIR, sunRight);
+const TEXEL = (SHADOW_HALF * 2) / SHADOW_RES;
+const sunCenter = new THREE.Vector3();
+function followSun(x: number, z: number) {
+  sunCenter.set(x, 0, z);
+  const r = Math.round(sunCenter.dot(sunRight) / TEXEL) * TEXEL;
+  const u = Math.round(sunCenter.dot(sunUp) / TEXEL) * TEXEL;
+  const d = sunCenter.dot(SUN_DIR);
+  sunCenter.copy(sunRight).multiplyScalar(r).addScaledVector(sunUp, u).addScaledVector(SUN_DIR, d);
+  sun.target.position.copy(sunCenter);
+  sun.position.copy(sunCenter).addScaledVector(SUN_DIR, 120);
+}
+
+// Optional ambient occlusion (O toggles it): contact shadows where facades meet the street. Off by default
+// because it costs real frame time; built lazily the first time it is switched on.
+let composer: EffectComposer | null = null;
+let aoOn = false;
+function buildComposer() {
+  const c = new EffectComposer(renderer);
+  c.addPass(new RenderPass(scene, camera));
+  const ao = new GTAOPass(scene, camera, innerWidth, innerHeight);
+  ao.updateGtaoMaterial({ radius: 1.5, distanceExponent: 1.5, thickness: 2, scale: 1 });
+  ao.blendIntensity = 0.8;
+  c.addPass(ao);
+  c.addPass(new OutputPass()); // tone mapping + sRGB, as the renderer does when drawing directly
+  c.setPixelRatio(1); // AO at full retina resolution costs several times the whole frame; 1× is plenty for soft occlusion
+  c.setSize(innerWidth, innerHeight);
+  return c;
+}
+
 // The ground follows the bike (see the loop), so it never runs out however far the map streams.
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshLambertMaterial({ color: 0x8a8a80 }));
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshStandardMaterial({ color: 0x8a8a80, roughness: 0.95 }));
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
 scene.add(ground);
@@ -61,6 +154,7 @@ const keys = new Set<string>();
 addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (e.code === 'KeyR') resetBike();
+  if (e.code === 'KeyO' && !e.repeat) { aoOn = !aoOn; if (aoOn && !composer) composer = buildComposer(); }
   if (e.code === 'KeyH') bike.hitbox.visible = !bike.hitbox.visible;
   if (e.code === 'KeyB' && !e.repeat) fixie.brakes = fixie.brakes === 'none' ? 'front' : 'none';
 });
@@ -105,6 +199,7 @@ function resize() {
   renderer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
+  composer?.setSize(innerWidth, innerHeight);
 }
 addEventListener('resize', resize);
 resize();
@@ -185,8 +280,8 @@ renderer.setAnimationLoop((now) => {
     camera.updateProjectionMatrix();
   }
 
-  sun.position.set(fixie.x + 40, 80, fixie.z + 30);
-  sun.target.position.set(fixie.x, 0, fixie.z);
+  followSun(fixie.x, fixie.z);
+  sky.position.copy(camera.position);
 
   const flag = fixie.crashed > 0 ? ' · OVER THE BARS' : fixie.skidding ? ' · SKID' : fixie.sprinting ? ' · SPRINT' : '';
   speedEl.textContent = `${Math.round(Math.abs(fixie.v) * 3.6)} km/h${flag}`;
@@ -196,5 +291,6 @@ renderer.setAnimationLoop((now) => {
   staminaEl.style.width = `${fixie.stamina * 100}%`;
   staminaEl.classList.toggle('winded', fixie.winded);
   if (surf.label !== shownSurface) surfaceEl.textContent = shownSurface = surf.label;
-  renderer.render(scene, camera);
+  if (aoOn && composer) composer.render(dt);
+  else renderer.render(scene, camera);
 });

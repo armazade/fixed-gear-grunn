@@ -266,18 +266,18 @@ export class Surfaces {
 
 // One set of materials for every tile, so unloading a tile only frees its geometry.
 // Road buckets overlap at junctions on the same plane: a polygon offset per bucket stops them z-fighting.
-const roadMat = (color: number, layer: number) =>
-  new THREE.MeshLambertMaterial({ color, polygonOffset: true, polygonOffsetFactor: -layer, polygonOffsetUnits: -layer });
+const roadMat = (color: number, layer: number, roughness = 0.92) =>
+  new THREE.MeshStandardMaterial({ color, roughness, polygonOffset: true, polygonOffsetFactor: -layer, polygonOffsetUnits: -layer });
 const MATS = {
-  buildings: new THREE.MeshLambertMaterial({ vertexColors: true }),
-  unpaved: roadMat(0x9b8b6e, 1),  // gravel / sand
-  asphalt: roadMat(0x555559, 2),
-  paving: roadMat(0x7a6e66, 3),   // klinkers: warm grey brick
-  sett: roadMat(0x4e4740, 4),     // dark, worn cobbles
-  bikeLanes: new THREE.MeshLambertMaterial({ color: 0xa8443a }), // Dutch red asphalt fietspad
-  bridgeSides: new THREE.MeshLambertMaterial({ color: 0x8c7f72, side: THREE.DoubleSide }), // weathered brick/stone
-  water: new THREE.MeshLambertMaterial({ color: 0x3d6f8f }),
-  green: new THREE.MeshLambertMaterial({ color: 0x5f9a4a }),
+  buildings: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }),
+  unpaved: roadMat(0x9b8b6e, 1, 0.97),  // gravel / sand
+  asphalt: roadMat(0x555559, 2, 0.85),
+  paving: roadMat(0x7a6e66, 3, 0.9),    // klinkers: warm grey brick
+  sett: roadMat(0x4e4740, 4, 0.8),      // dark, worn cobbles (polished a little by tyres)
+  bikeLanes: new THREE.MeshStandardMaterial({ color: 0xa8443a, roughness: 0.85 }), // Dutch red asphalt fietspad
+  bridgeSides: new THREE.MeshStandardMaterial({ color: 0x8c7f72, roughness: 0.92, side: THREE.DoubleSide }), // weathered brick/stone
+  water: new THREE.MeshStandardMaterial({ color: 0x2f5a73, roughness: 0.1, envMapIntensity: 2.5 }), // canal: reflects the sky
+  green: new THREE.MeshStandardMaterial({ color: 0x5f9a4a, roughness: 0.95 }),
 };
 
 /** Removes a group made by `buildWorld` from the scene and frees its geometry (materials are shared). */

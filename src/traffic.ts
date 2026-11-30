@@ -147,8 +147,8 @@ class Crowd {
   readonly tint: THREE.InstancedMesh;
   readonly fixed: THREE.InstancedMesh;
   constructor(scene: THREE.Scene, m: { tint: THREE.BufferGeometry; fixed: THREE.BufferGeometry }, max: number) {
-    this.tint = new THREE.InstancedMesh(m.tint, new THREE.MeshLambertMaterial({ color: 0xffffff }), max);
-    this.fixed = new THREE.InstancedMesh(m.fixed, new THREE.MeshLambertMaterial({ vertexColors: true }), max);
+    this.tint = new THREE.InstancedMesh(m.tint, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }), max);
+    this.fixed = new THREE.InstancedMesh(m.fixed, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 }), max);
     for (const mesh of [this.tint, this.fixed]) {
       mesh.castShadow = true;
       mesh.frustumCulled = false; // instances spread over 600 m: the geometry's own bounds say nothing about them
