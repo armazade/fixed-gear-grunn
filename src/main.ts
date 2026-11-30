@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { loadArea } from './osm';
 import { buildWorld, disposeWorld, Obstacles, Surfaces } from './world';
+import { updateBuildingLod } from './buildings';
 import { buildMartinitoren, martinitorenFootprint } from './landmarks';
 import { TileStreamer } from './stream';
 import { Traffic } from './traffic';
@@ -262,6 +263,7 @@ renderer.setAnimationLoop((now) => {
   jolt = Math.max(0, jolt - dt * 5);
 
   if (mapReady) streamer.update(fixie.x, fixie.z, now / 1000);
+  updateBuildingLod(fixie.x, fixie.z);
   traffic.update(dt, fixie);
   ground.position.set(Math.round(fixie.x / GROUND_TILE) * GROUND_TILE, 0, Math.round(fixie.z / GROUND_TILE) * GROUND_TILE);
 
@@ -320,3 +322,4 @@ renderer.setAnimationLoop((now) => {
   if (aoOn && composer) composer.render(dt);
   else renderer.render(scene, camera);
 });
+if (import.meta.env.DEV) Object.assign(window, { __dbg: { fixie, surfaces, scene, camera } }); // TEMP R3 check

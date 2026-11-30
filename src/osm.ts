@@ -1,7 +1,8 @@
 import { project, bboxAround, bboxOfRect } from './geo';
 
 export type Pt = [number, number];
-export interface Way { tags: Record<string, string>; pts: Pt[] }
+/** A way, or one outer ring of a multipolygon relation with its inner rings (`holes`, e.g. courtyards). */
+export interface Way { tags: Record<string, string>; pts: Pt[]; holes?: Pt[][] }
 
 // Public Overpass instances, tried in order. Any one can be overloaded (502) or stall without answering.
 const ENDPOINTS = [
@@ -23,8 +24,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * Cached form of one way: every tag, raw lat/lon pairs. Projection happens on load, so changing `geo.ts` or reading
  * a new tag needs no re-fetch. Bump CACHE_VERSION when this shape changes; old entries are then simply not found.
  */
-interface StoredWay { tags: Record<string, string>; ll: Float64Array }
-const CACHE_VERSION = 2;
+interface StoredWay { tags: Record<string, string>; ll: Float64Array; holes?: Float64Array[] }
+const CACHE_VERSION = 3; // 3: multipolygon relations and building:part
 
 // The 1.2 km area is ≈21 MB of Overpass JSON, four times the ≈5 MB localStorage quota, so it lives in IndexedDB.
 const DB_NAME = 'groningen-fixie', STORE = 'osm';
@@ -65,7 +66,8 @@ function dropLocalStorageCache() {
 
 function isStored(x: unknown, allowEmpty = false): x is StoredWay[] {
   return Array.isArray(x) && (allowEmpty || x.length > 0) &&
-    x.every((w) => w && w.tags !== null && typeof w.tags === 'object' && w.ll instanceof Float64Array && w.ll.length % 2 === 0);
+    x.every((w) => w && w.tags !== null && typeof w.tags === 'object' && w.ll instanceof Float64Array && w.ll.length % 2 === 0 &&
+      (w.holes === undefined || (Array.isArray(w.holes) && w.holes.every((h: unknown) => h instanceof Float64Array))));
 }
 
 /**
@@ -77,6 +79,9 @@ async function fetchBox([s, w, n, e]: [number, number, number, number], onStatus
   const bb = `${s},${w},${n},${e}`;
   const q = `[out:json][timeout:60];(
     way["building"](${bb});
+    way["building:part"](${bb});
+    relation["building"]["type"="multipolygon"](${bb});
+    relation["natural"="water"]["type"="multipolygon"](${bb});
     way["highway"](${bb});
     way["natural"="water"](${bb});
     way["waterway"~"canal|river"](${bb});
@@ -118,12 +123,58 @@ async function fetchBox([s, w, n, e]: [number, number, number, number], onStatus
       await sleep(1000);
     }
   }
-  return (json.elements as any[])
-    .filter((el) => el.type === 'way' && el.geometry)
-    .map((el) => ({
-      tags: el.tags ?? {},
-      ll: Float64Array.from(el.geometry.flatMap((g: { lat: number; lon: number }) => [g.lat, g.lon])),
-    }));
+  const out: StoredWay[] = [];
+  for (const el of json.elements as any[]) {
+    if (el.type === 'way' && el.geometry)
+      out.push({ tags: el.tags ?? {}, ll: Float64Array.from(el.geometry.flatMap((g: LatLon) => [g.lat, g.lon])) });
+    else if (el.type === 'relation' && Array.isArray(el.members)) out.push(...multipolygon(el.tags ?? {}, el.members));
+  }
+  return out;
+}
+
+interface LatLon { lat: number; lon: number }
+
+/**
+ * Joins the member ways of one role into closed rings: OSM splits a long ring (the Diepenring's water, a big
+ * block's outline) into several ways that meet end to end, in any order and direction. Open leftovers are dropped.
+ */
+function rings(members: any[], role: string): LatLon[][] {
+  const lines: LatLon[][] = members
+    .filter((m) => m.type === 'way' && m.role === role && Array.isArray(m.geometry) && m.geometry.every(Boolean))
+    .map((m) => m.geometry);
+  const same = (a: LatLon, b: LatLon) => a.lat === b.lat && a.lon === b.lon;
+  const done: LatLon[][] = [];
+  while (lines.length) {
+    const ring = [...lines.pop()!];
+    while (!same(ring[0], ring.at(-1)!)) {
+      const end = ring.at(-1)!;
+      const i = lines.findIndex((l) => same(l[0], end) || same(l.at(-1)!, end));
+      if (i < 0) break;
+      const next = lines.splice(i, 1)[0];
+      ring.push(...(same(next[0], end) ? next : [...next].reverse()).slice(1));
+    }
+    if (ring.length > 3 && same(ring[0], ring.at(-1)!)) done.push(ring);
+  }
+  return done;
+}
+
+function inRing(p: LatLon, ring: LatLon[]) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[i], b = ring[j];
+    if ((a.lat > p.lat) !== (b.lat > p.lat) && p.lon < ((b.lon - a.lon) * (p.lat - a.lat)) / (b.lat - a.lat) + a.lon) inside = !inside;
+  }
+  return inside;
+}
+
+/** A multipolygon relation as one stored way per outer ring, each carrying the inner rings that lie inside it. */
+function multipolygon(tags: Record<string, string>, members: any[]): StoredWay[] {
+  const flat = (r: LatLon[]) => Float64Array.from(r.flatMap((g) => [g.lat, g.lon]));
+  const inners = rings(members, 'inner');
+  return rings(members, 'outer').map((outer) => {
+    const holes = inners.filter((h) => inRing(h[0], outer)).map(flat);
+    return { tags, ll: flat(outer), ...(holes.length ? { holes } : {}) };
+  });
 }
 
 /** Reads `key` from the cache, or fetches it with `fetch` and caches the result. Never blocks on a broken cache. */
@@ -139,11 +190,12 @@ async function cached(key: string, fetch: () => Promise<StoredWay[]>, allowEmpty
     const fresh = ways = await fetch();
     idb('readwrite', (s) => s.put(fresh, key)).catch((err) => console.warn('OSM cache write failed', err));
   }
-  return ways.map((w) => {
-    const pts: Pt[] = [];
-    for (let i = 0; i < w.ll.length; i += 2) pts.push(project(w.ll[i], w.ll[i + 1]));
-    return { tags: w.tags, pts };
-  });
+  const pts = (ll: Float64Array) => {
+    const p: Pt[] = [];
+    for (let i = 0; i < ll.length; i += 2) p.push(project(ll[i], ll[i + 1]));
+    return p;
+  };
+  return ways.map((w) => (w.holes ? { tags: w.tags, pts: pts(w.ll), holes: w.holes.map(pts) } : { tags: w.tags, pts: pts(w.ll) }));
 }
 
 /** Fetches buildings, roads, water and green areas around the origin, cached in IndexedDB. */
