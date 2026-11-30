@@ -118,29 +118,50 @@ async function loadPhotos() {
   const missing = ids.filter((id) => !(id in meta)), batches = [];
   for (let i = 0; i < missing.length; i += 50) batches.push(missing.slice(i, i + 50));
   let done = 0;
-  await pool(batches, 4, async (batch) => {
+  let refused = 0;
+  /** Details of a batch of photos. One photo Mapillary no longer serves makes it refuse the whole batch (HTTP 400): halve it to find and skip that one. */
+  const details = async (batch) => {
     for (let attempt = 0; attempt < 4; attempt++) {
       try {
         const res = await fetch(`https://graph.mapillary.com/?ids=${batch.join(',')}&fields=id,computed_geometry,computed_compass_angle,camera_type,camera_parameters,width,height,thumb_256_url`, AUTH);
+        if (res.status === 400) {
+          if (batch.length === 1) { meta[batch[0]] = null; refused++; return; }
+          await details(batch.slice(0, batch.length >> 1));
+          await details(batch.slice(batch.length >> 1));
+          return;
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const j = await res.json();
         for (const id of batch) meta[id] = j[id] ?? null;
-        break;
+        return;
       } catch (err) { if (attempt === 3) console.warn(`photo details failed (${err.message}); skipping ${batch.length}`); else await sleep(2000 * (attempt + 1)); }
     }
+  };
+  await pool(batches, 4, async (batch) => {
+    await details(batch);
     if (++done % 20 === 0) { writeFileSync(metaPath, JSON.stringify(meta)); process.stdout.write(`\r  photo details ${done}/${batches.length} batches`); }
   });
   writeFileSync(metaPath, JSON.stringify(meta));
   if (batches.length) console.log();
+  if (refused) console.log(`  ${refused} photos no longer served by Mapillary`);
   return ids.map((id) => meta[id]).filter((m) => m?.computed_geometry && m.thumb_256_url && m.camera_type === 'perspective' && m.computed_compass_angle != null);
 }
 
 async function thumb(m) {
   const path = `${cacheDir}thumbs/${m.id}.jpg`;
   if (!existsSync(path)) {
-    const res = await fetch(m.thumb_256_url);
-    if (!res.ok) return undefined; // thumbnail links expire: delete .cache/facades/meta.json to renew them
-    writeFileSync(path, Buffer.from(await res.arrayBuffer()));
+    // A dropped connection gets two more tries; a photo that still fails is skipped, not fatal.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const res = await fetch(m.thumb_256_url);
+        if (!res.ok) return undefined; // thumbnail links expire: delete .cache/facades/meta.json to renew them
+        writeFileSync(path, Buffer.from(await res.arrayBuffer()));
+        break;
+      } catch {
+        if (attempt === 2) return undefined;
+        await sleep(1500 * (attempt + 1));
+      }
+    }
   }
   try { return jpeg.decode(readFileSync(path), { useTArray: true }); } catch { return undefined; }
 }
