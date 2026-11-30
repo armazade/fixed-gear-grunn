@@ -4,6 +4,7 @@ import { Builder, UP, type V3 } from './geometry';
 import { BAY, STOREY, SHOP_FLOOR, pickLook, tagColor, facadeMaterial, shopMaterial, farColor, roofMaterial, type Look } from './facades';
 import { concreteTexture, rng } from './textures';
 import type { Aerial } from './aerial';
+import type { Bag } from './bag';
 
 /**
  * Buildings: walls UV'd in bays × storeys with a shopfront ground floor where it fits, and roofs — a gable facing
@@ -128,7 +129,7 @@ const PITCH = Math.tan((50 * Math.PI) / 180); // canal-house roofs are steep
 
 function seedOf(p: Pt[]) { return (Math.round(p[0][0] * 100) * 73856093) ^ (Math.round(p[0][1] * 100) * 19349663); }
 
-function massOf(b: BuildingInput, streets: Streets, aerial?: Aerial): Mass | undefined {
+function massOf(b: BuildingInput, streets: Streets, aerial?: Aerial, bag?: Bag): Mass | undefined {
   const t = b.tags, ring = openRing(b.pts), holes = (b.holes ?? []).map(openRing).filter((h) => h.length >= 3);
   if (ring.length < 3) return undefined;
   const area = Math.abs(signedArea(ring)) - holes.reduce((s, h) => s + Math.abs(signedArea(h)), 0);
@@ -140,12 +141,16 @@ function massOf(b: BuildingInput, streets: Streets, aerial?: Aerial): Mass | und
   const base = num(t.min_height) ?? (num(t['building:min_level']) ?? 0) * STOREY;
   const levels = num(t['building:levels']), height = num(t.height);
   const small = ['garage', 'garages', 'shed', 'hut', 'carport', 'roof', 'service'].includes(t.building ?? '') || area < 25;
-  // Without levels or height: a seeded 3–4 storeys (the centre is mostly canal houses), sheds a single low storey.
-  let eave = height ?? base + (levels ?? (small ? 0.8 : 3 + (rand() < 0.45 ? 1 : 0))) * STOREY;
+  // The laser-measured height of a whole building standing on the ground; a tagged `height` or a building part
+  // (one piece of a building mapped in several heights) knows better.
+  const real = height === undefined && !base && !t['building:part'] ? bag?.get(t) : undefined;
+  if (real) coverage.measured++;
+  // Without any of those: a seeded 3–4 storeys (the centre is mostly canal houses), sheds a single low storey.
+  let eave = height ?? (real ? real.eave : base + (levels ?? (small ? 0.8 : 3 + (rand() < 0.45 ? 1 : 0))) * STOREY);
   const seenRoof = t['roof:colour'] ? undefined : aerial?.roof(ring);
   if (seenRoof) coverage.seenRoofs++;
   const look = pickLook(t, seed, { area, eave }, street && street.d < 30 ? street.shop : 0, seenRoof);
-  if (look.shop && height === undefined) eave += SHOP_FLOOR - STOREY;
+  if (look.shop && height === undefined && !real) eave += SHOP_FLOOR - STOREY;
 
   // Roof axis: across the street the house faces (so the gable end looks onto it), else across the footprint's short side.
   const facing: Pt | undefined = street && street.d < 25 ? [street.dx, street.dz] : undefined;
@@ -158,13 +163,17 @@ function massOf(b: BuildingInput, streets: Streets, aerial?: Aerial): Mass | und
   else if (shape && POINTY.has(shape)) {
     const h = num(t['roof:height']) ?? Math.min(25, Math.max(1.5, box.lu * 0.75));
     roof = { kind: 'pyramid', apex: [cx, cz], h };
-  } else if ((shape && GABLED.has(shape)) || (!shape && narrow && box.lv >= 3 && eave - base <= 16 && area < 400 &&
+  } else if (real && !shape && !real.ridge) roof = { kind: 'flat', parapet: small ? 0 : eave - base > 7 ? 0.6 : 0.3 };
+  else if ((shape && GABLED.has(shape)) || (real?.ridge && !shape && box.lv >= 3) || (!real && !shape && narrow && box.lv >= 3 && eave - base <= 16 && area < 400 &&
     HOUSE.has(t.building ?? 'yes') && look.style !== 'modern' && look.style !== 'plain')) {
     const w = narrow ? facing! : box.v, { lo, hi } = frontage(w), half = (hi - lo) / 2;
     const lv = num(t['roof:levels']);
-    const h = num(t['roof:height']) ?? (lv ? lv * 2.6 : Math.min(7, Math.max(1.5, half * PITCH)));
+    // A measured ridge, though never steeper than 65°: on a wide block the ridge is that of a smaller roof on top.
+    const h = num(t['roof:height']) ?? (real?.ridge ? Math.min(real.ridge, half * 2.15) : lv ? lv * 2.6 : Math.min(7, Math.max(1.5, half * PITCH)));
     roof = { kind: 'gable', w, mid: (lo + hi) / 2, half, h };
   } else roof = { kind: 'flat', parapet: small ? 0 : eave - base > 7 ? 0.6 : 0.3 };
+  // A measured pitched roof drawn flat after all (a courtyard block): the walls go up to the middle of the pitch.
+  if (real?.ridge && roof.kind === 'flat') eave += real.ridge / 2;
   // A tagged total height includes the roof.
   if (height !== undefined && roof.kind !== 'flat') eave = Math.max(base + 2.5, height - roof.h);
   if (eave <= base + 0.5) eave = base + 2.5;
@@ -308,7 +317,7 @@ export function forgetBuildingLod(group: THREE.Object3D) {
 
 // How many of the buildings built so far carry each appearance tag (all tiles together), for `logCoverage`.
 const COVERAGE_TAGS = ['building:colour', 'roof:colour', 'building:material', 'roof:material', 'roof:shape', 'building:levels', 'height'];
-const coverage = { buildings: 0, seenRoofs: 0, unreadable: new Set<string>(), tags: Object.fromEntries(COVERAGE_TAGS.map((k) => [k, 0])) };
+const coverage = { buildings: 0, seenRoofs: 0, measured: 0, unreadable: new Set<string>(), tags: Object.fromEntries(COVERAGE_TAGS.map((k) => [k, 0])) };
 
 function countCoverage(t: Record<string, string>) {
   coverage.buildings++;
@@ -322,16 +331,17 @@ function logCoverage() {
   if (!n) return;
   const parts = COVERAGE_TAGS.map((k) => `${k} ${coverage.tags[k]} (${((100 * coverage.tags[k]) / n).toFixed(1)}%)`);
   console.info(`OSM appearance tags on ${n} buildings: ${parts.join(', ')}`);
+  console.info(`Height and roof type from 3DBAG: ${coverage.measured} buildings (${((100 * coverage.measured) / n).toFixed(1)}%)`);
   console.info(`Roof colour from the aerial photo: ${coverage.seenRoofs} buildings (${((100 * coverage.seenRoofs) / n).toFixed(1)}%)`);
   if (coverage.unreadable.size) console.info('Colour tags not understood:', [...coverage.unreadable].join(', '));
 }
 
 /** Builds every building into per-chunk near/far meshes under `group`. */
-export function buildBuildings(list: BuildingInput[], streets: Streets, group: THREE.Group, aerial?: Aerial) {
+export function buildBuildings(list: BuildingInput[], streets: Streets, group: THREE.Group, aerial?: Aerial, bag?: Bag) {
   const byChunk = new Map<string, { ix: number; iz: number; out: Out }>();
   for (const b of list) countCoverage(b.tags);
   for (const b of list) {
-    const m = massOf(b, streets, aerial);
+    const m = massOf(b, streets, aerial, bag);
     if (!m) continue;
     const ix = Math.floor(m.ring[0][0] / CHUNK), iz = Math.floor(m.ring[0][1] / CHUNK), k = `${ix},${iz}`;
     if (!byChunk.has(k)) byChunk.set(k, { ix, iz, out: { near: new Map(), far: new Builder(true) } });

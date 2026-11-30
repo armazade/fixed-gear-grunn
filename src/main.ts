@@ -5,6 +5,7 @@ import { updateBuildingLod } from './buildings';
 import { buildMartinitoren, martinitorenFootprint } from './landmarks';
 import { TileStreamer, TILE, START } from './stream';
 import { loadAerial } from './aerial';
+import { loadBag } from './bag';
 import { Traffic } from './traffic';
 import { buildBike, hitboxOutline } from './bike';
 import { Fixie, SURFACES } from './fixie';
@@ -192,9 +193,9 @@ addEventListener('blur', () => keys.clear()); // a key released while the tab is
 const status = document.getElementById('status')!;
 // Beyond the start area the map streams in tiles as the rider approaches them.
 const streamer = new TileStreamer({
-  load(ways, owner, aerial) {
+  load(ways, owner, aerial, bag) {
     traffic.add(ways, owner);
-    return buildWorld(ways, scene, obstacles, surfaces, owner, aerial);
+    return buildWorld(ways, scene, obstacles, surfaces, owner, aerial, bag);
   },
   unload(owner, group) {
     disposeWorld(group);
@@ -205,12 +206,13 @@ const streamer = new TileStreamer({
   status(pending) { status.textContent = pending ? 'Groningen · loading the map ahead…' : 'Groningen'; },
 });
 let mapReady = false;
-// The aerial photos of the start area's tiles, for real roof and street colours; fetched alongside the map.
+// The start area's aerial photos (real roof and street colours) and 3DBAG table (real building heights),
+// fetched alongside the map.
 const startTiles: [number, number][] = [];
 for (let i = START.min; i <= START.max; i++) for (let j = START.min; j <= START.max; j++) startTiles.push([i, j]);
-Promise.all([loadArea(1200, (message) => { status.textContent = message; }), loadAerial(startTiles, TILE)])
-  .then(([ways, aerial]) => {
-    buildWorld(ways, scene, obstacles, surfaces, 'start', aerial);
+Promise.all([loadArea(1200, (message) => { status.textContent = message; }), loadAerial(startTiles, TILE), loadBag(startTiles, TILE)])
+  .then(([ways, aerial, bag]) => {
+    buildWorld(ways, scene, obstacles, surfaces, 'start', aerial, bag);
     if (!scene.getObjectByName('Martinitoren')) {
       // The map has no building where the tower stands: put it there anyway, it is the city's landmark.
       const foot = martinitorenFootprint();

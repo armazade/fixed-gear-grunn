@@ -8,6 +8,7 @@ import {
   Builder, type V3, type Keep, all, arcs, band, clean, dashes, disc, endCap, face, flatPoly, offsetLine, resample,
 } from './geometry';
 import type { Aerial } from './aerial';
+import type { Bag } from './bag';
 import { asphaltTexture, concreteTexture, fietspadTexture, klinkerTexture, paintTexture, settTexture } from './textures';
 
 const ROAD_WIDTH: Record<string, number> = {
@@ -595,7 +596,7 @@ function laneMarks(r: Road, paint: Builder, index: NodeIndex) {
  * Turns OSM ways into merged meshes in one group (added to `scene`) and registers their footprints and road
  * surfaces in `obstacles` / `surfaces` under `owner`, the map tile they belong to.
  */
-export function buildWorld(ways: Way[], scene: THREE.Scene, obstacles: Obstacles, surfaces: Surfaces, owner = '', aerial?: Aerial) {
+export function buildWorld(ways: Way[], scene: THREE.Scene, obstacles: Obstacles, surfaces: Surfaces, owner = '', aerial?: Aerial, bag?: Bag) {
   const group = new THREE.Group();
   const outlines: Way[] = [], parts: Way[] = [], towers: Way[] = [];
   const L = {
@@ -710,7 +711,7 @@ export function buildWorld(ways: Way[], scene: THREE.Scene, obstacles: Obstacles
     const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
     if (!partAt.some((c) => c[0] > x0 && c[0] < x1 && c[1] > z0 && c[1] < z1 && inside(c, o.pts))) shown.push(o);
   }
-  buildBuildings(shown, streets, group, aerial);
+  buildBuildings(shown, streets, group, aerial, bag);
   if (aerial) tintedGround(aerial, obstacles, group);
 
   const add = (src: THREE.BufferGeometry[] | Builder, mat: THREE.Material, shadows = false) => {
