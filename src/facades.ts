@@ -240,16 +240,58 @@ export interface Look {
   /** Wall tint (vertex colour): brightness variation, or the tagged `building:colour` on plaster. */
   tint: THREE.Color;
   roofTint: THREE.Color;
+  /** `roofTint` comes from the building's own tags (`roof:colour`, `roof:material`), not the seeded palette. */
+  roofTagged: boolean;
 }
 
-function tagColor(v: string | undefined): THREE.Color | undefined {
-  if (!v) return undefined;
-  try {
-    const c = new THREE.Color();
-    c.setStyle(v.replace(/_/g, ''), THREE.SRGBColorSpace);
-    return c;
-  } catch { return undefined; }
+// OSM colour names that are not CSS colour names.
+const EXTRA_COLOURS: Record<string, number> = {
+  cream: 0xf3ead2, anthracite: 0x383e42, terracotta: 0xb5583c, sand: 0xd8c59a, ochre: 0xc98a2b, offwhite: 0xf2efe6,
+  darkgrey: 0x4f5154, lightbrown: 0xb08a66, darkbrown: 0x4a3324, // CSS darkgrey is lighter than grey, CSS brown is red
+  brick: 0x8a3c2e, redbrown: 0x7a3b2e, brownred: 0x7a3b2e, yellowbrown: 0xa9864a, greybrown: 0x6f6257,
+};
+const CSS_NAMES = THREE.Color.NAMES as Record<string, number>;
+
+/**
+ * An OSM colour tag as a colour: a hex code (`#a0522d`, `a0522d`, `#fff`) or a name (`red`, `dark_grey`,
+ * `light_brown`). Of a list (`red;white`) the first counts. Undefined when it is not a colour we know.
+ */
+export function tagColor(v: string | undefined): THREE.Color | undefined {
+  const s = v?.split(';')[0].trim().toLowerCase();
+  if (!s) return undefined;
+  const hex = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/.exec(s)?.[1];
+  if (hex) return new THREE.Color().setStyle('#' + hex, THREE.SRGBColorSpace);
+  const named = (n: string) => { const h = EXTRA_COLOURS[n] ?? CSS_NAMES[n]; return h === undefined ? undefined : new THREE.Color(h); };
+  const name = s.replace(/[^a-z]/g, '').replace(/gray/g, 'grey');
+  const whole = named(name);
+  if (whole) return whole;
+  // `light_brown`, `dark_orange`: shade the base colour.
+  const shade = /^(light|dark)(.+)$/.exec(name), base = shade && named(shade[2]);
+  return base ? base.lerp(new THREE.Color(shade![1] === 'light' ? 0xffffff : 0x000000), 0.35) : undefined;
 }
+
+/** The brick texture closest to a tagged wall colour, or undefined when no brick comes close (white, grey, blue…). */
+function brickFor(c: THREE.Color): StyleName | undefined {
+  const { h, s, l } = c.getHSL({ h: 0, s: 0, l: 0 }, THREE.SRGBColorSpace), deg = h * 360;
+  if (s < 0.2 || l > 0.8 || l < 0.08) return undefined;
+  if (deg <= 30 || deg >= 340) return l < 0.32 ? 'brickBrown' : 'brickRed';
+  if (deg <= 65) return l < 0.45 ? 'brickBrown' : 'brickYellow';
+  return undefined;
+}
+
+const MODERN_MATERIALS = new Set(['glass', 'metal', 'concrete', 'panel', 'steel', 'aluminium', 'metal_plates', 'mirror']);
+const PLASTER_MATERIALS = new Set(['plaster', 'stucco', 'render', 'plastered', 'cement', 'cement_block', 'masonry']);
+const BRICK_MATERIALS = new Set(['brick', 'bricks', 'clinker', 'clinker_brick']);
+// Materials with no texture of their own: plaster in the material's usual colour (unless a colour is tagged too).
+const MATERIAL_COLOURS: Record<string, number> = {
+  stone: 0xb3aa98, sandstone: 0xc9b388, limestone: 0xcfc8b4, marble: 0xe4e1d8, granite: 0x8d8a86,
+  wood: 0x7a5a3c, timber_framing: 0xd9cfb8, slate: 0x4a4e55,
+};
+const ROOF_MATERIAL_COLOURS: Record<string, number> = {
+  roof_tiles: 0x7a3d2a, tile: 0x7a3d2a, tiles: 0x7a3d2a, slate: 0x3a3d42, copper: 0x5f9a86, zinc: 0x7c8186,
+  metal: 0x70757a, metal_sheet: 0x70757a, thatch: 0x8a7a55, grass: 0x5d7a3a, concrete: 0x77777a,
+  tar_paper: 0x2c2c2e, bitumen: 0x2c2c2e, gravel: 0x8a857c, glass: 0x7f93a3, solar_panels: 0x1e2a44,
+};
 
 const RETAIL = new Set(['retail', 'commercial', 'kiosk', 'supermarket']);
 
@@ -259,12 +301,14 @@ const RETAIL = new Set(['retail', 'commercial', 'kiosk', 'supermarket']);
  */
 export function pickLook(t: Record<string, string>, seed: number, size: { area: number; eave: number }, shopChance: number): Look {
   const rand = rng(seed);
-  const material = t['building:material'] ?? t['building:facade:material'];
+  const material = (t['building:material'] ?? t['building:facade:material'] ?? '').split(';')[0].trim().toLowerCase();
+  const tagged = tagColor(t['building:colour'] ?? t['building:facade:colour']);
+  const materialColour = MATERIAL_COLOURS[material];
   const kind = t.building ?? 'yes';
   let style: StyleName;
   if (['garage', 'garages', 'shed', 'hut', 'carport', 'roof', 'service'].includes(kind) || size.area < 25) style = 'plain';
-  else if (material === 'glass' || material === 'metal' || material === 'concrete' || material === 'panel') style = 'modern';
-  else if (material === 'plaster' || material === 'stucco') style = 'plaster';
+  else if (MODERN_MATERIALS.has(material)) style = 'modern';
+  else if (PLASTER_MATERIALS.has(material) || materialColour) style = 'plaster';
   else if (['warehouse', 'industrial', 'manufacture'].includes(kind)) style = 'warehouse';
   else if (['office', 'university', 'hospital', 'school', 'college', 'hotel'].includes(kind) && (size.eave > 14 || size.area > 1200)) style = 'modern';
   else if (size.eave > 20 || size.area > 2500) style = 'modern';
@@ -273,16 +317,24 @@ export function pickLook(t: Record<string, string>, seed: number, size: { area: 
     // A street of canal houses: mostly red and brown brick, some yellow brick, some plastered.
     const r = rand();
     style = r < 0.38 ? 'brickRed' : r < 0.64 ? 'brickBrown' : r < 0.8 ? 'brickYellow' : 'plaster';
-    if (material === 'brick' && style === 'plaster') style = 'brickRed';
+    if (BRICK_MATERIALS.has(material) && style === 'plaster') style = 'brickRed';
+    // A tagged colour decides: the brick of that colour, or — no brick being white, grey or blue — painted plaster.
+    if (tagged) style = brickFor(tagged) ?? 'plaster';
   }
-  const tagged = tagColor(t['building:colour']);
   const tint = new THREE.Color(1, 1, 1).multiplyScalar(0.86 + rand() * 0.2);
-  if (tagged && (style === 'plaster' || style === 'modern')) tint.copy(tagged).lerp(new THREE.Color(1, 1, 1), 0.25);
-  const roofTint = tagColor(t['roof:colour']) ?? new THREE.Color(ROOF_PALETTE[Math.floor(rand() * ROOF_PALETTE.length)]);
+  const wallColour = tagged ?? (materialColour === undefined ? undefined : new THREE.Color(materialColour));
+  if (wallColour && style === 'plaster') tint.copy(wallColour).lerp(new THREE.Color(1, 1, 1), 0.1);
+  else if (wallColour && style === 'modern') tint.copy(wallColour).lerp(new THREE.Color(1, 1, 1), 0.25);
+  const roofPick = Math.floor(rand() * ROOF_PALETTE.length); // drawn even when unused, so the shop draw below stays put
+  const roofMat = ROOF_MATERIAL_COLOURS[(t['roof:material'] ?? '').split(';')[0].trim().toLowerCase()];
+  const roofTag = tagColor(t['roof:colour']) ?? (roofMat === undefined ? undefined : new THREE.Color(roofMat));
+  // `roof:colour=black` is common, and pure black would swallow the tile texture and all light.
+  if (roofTag) { const hsl = roofTag.getHSL({ h: 0, s: 0, l: 0 }, THREE.SRGBColorSpace); if (hsl.l < 0.12) roofTag.setHSL(hsl.h, hsl.s, 0.12, THREE.SRGBColorSpace); }
+  const roofTint = roofTag ?? new THREE.Color(ROOF_PALETTE[roofPick]);
 
   const tallEnough = size.eave >= SHOP_FLOOR + 1.5 && style !== 'plain' && style !== 'warehouse';
   const tagShop = !!t.shop || !!t.amenity || RETAIL.has(kind);
   const shopNames: ShopName[] = ['shopDark', 'shopRed', 'shopWhite'];
   const shop = tallEnough && (tagShop || rand() < shopChance) ? shopNames[Math.floor(rand() * 3)] : undefined;
-  return { style, shop, tint, roofTint };
+  return { style, shop, tint, roofTint, roofTagged: !!roofTag };
 }

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Pt } from './osm';
 import { Builder, UP, type V3 } from './geometry';
-import { BAY, STOREY, SHOP_FLOOR, pickLook, facadeMaterial, shopMaterial, farColor, roofMaterial, type Look } from './facades';
+import { BAY, STOREY, SHOP_FLOOR, pickLook, tagColor, facadeMaterial, shopMaterial, farColor, roofMaterial, type Look } from './facades';
 import { concreteTexture, rng } from './textures';
 
 /**
@@ -241,10 +241,12 @@ function walls(m: Mass, o: Out) {
 
 function roof(m: Mass, o: Out) {
   const r = m.roof;
-  o.far.color = rgbOf(r.kind === 'flat' ? new THREE.Color(...FLAT_ROOF) : m.look.roofTint);
+  // A flat roof is grey roofing felt unless its colour or material is tagged.
+  const flat: V3 = m.look.roofTagged ? rgbOf(m.look.roofTint) : FLAT_ROOF;
+  o.far.color = r.kind === 'flat' ? flat : rgbOf(m.look.roofTint);
   if (r.kind === 'flat') {
     const near = nearOf(o, flatRoofMaterial);
-    near.color = FLAT_ROOF;
+    near.color = flat;
     for (const [a, b, c] of triangulate(m.ring, m.holes))
       for (const to of [near, o.far]) to.tri([a[0], m.eave, a[1]], [b[0], m.eave, b[1]], [c[0], m.eave, c[1]]);
   } else if (r.kind === 'gable') {
@@ -301,9 +303,30 @@ export function forgetBuildingLod(group: THREE.Object3D) {
   group.traverse((o) => { if (o.userData.lodChunk) chunks.delete(o.userData.lodChunk); });
 }
 
+// How many of the buildings built so far carry each appearance tag (all tiles together), for `logCoverage`.
+const COVERAGE_TAGS = ['building:colour', 'roof:colour', 'building:material', 'roof:material', 'roof:shape', 'building:levels', 'height'];
+const coverage = { buildings: 0, unreadable: new Set<string>(), tags: Object.fromEntries(COVERAGE_TAGS.map((k) => [k, 0])) };
+
+function countCoverage(t: Record<string, string>) {
+  coverage.buildings++;
+  for (const k of COVERAGE_TAGS) if (t[k]) coverage.tags[k]++;
+  for (const k of ['building:colour', 'roof:colour']) if (t[k] && !tagColor(t[k])) coverage.unreadable.add(t[k]);
+}
+
+/** One console line: the share of buildings with real appearance tags, the rest being seeded guesses. */
+function logCoverage() {
+  const n = coverage.buildings;
+  if (!n) return;
+  const parts = COVERAGE_TAGS.map((k) => `${k} ${coverage.tags[k]} (${((100 * coverage.tags[k]) / n).toFixed(1)}%)`);
+  console.info(`OSM appearance tags on ${n} buildings: ${parts.join(', ')}`);
+  if (coverage.unreadable.size) console.info('Colour tags not understood:', [...coverage.unreadable].join(', '));
+}
+
 /** Builds every building into per-chunk near/far meshes under `group`. */
 export function buildBuildings(list: BuildingInput[], streets: Streets, group: THREE.Group) {
   const byChunk = new Map<string, { ix: number; iz: number; out: Out }>();
+  for (const b of list) countCoverage(b.tags);
+  logCoverage();
   for (const b of list) {
     const m = massOf(b, streets);
     if (!m) continue;
