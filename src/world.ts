@@ -7,6 +7,7 @@ import { buildBuildings, forgetBuildingLod, Streets, type BuildingInput } from '
 import {
   Builder, type V3, type Keep, all, arcs, band, clean, dashes, disc, endCap, face, flatPoly, offsetLine, resample,
 } from './geometry';
+import type { Aerial } from './aerial';
 import { asphaltTexture, concreteTexture, fietspadTexture, klinkerTexture, paintTexture, settTexture } from './textures';
 
 const ROAD_WIDTH: Record<string, number> = {
@@ -290,17 +291,21 @@ function dist(s: Segment, x: number, z: number) {
 function groundMat(o: THREE.MeshStandardMaterialParameters, layer: number) {
   return new THREE.MeshStandardMaterial({ ...o, polygonOffset: true, polygonOffsetFactor: -layer, polygonOffsetUnits: -layer });
 }
+/** The city floor's colour over its klinker texture: faded, greyer than a klinker street. */
+export const GROUND_COLOR = 0xb4aca4;
 const MATS = {
-  unpaved: groundMat({ map: concreteTexture(), color: 0xa08e6c, roughness: 0.97 }, 1),  // gravel / sand
-  asphalt: groundMat({ map: asphaltTexture(), roughness: 0.85 }, 2),
-  paving: groundMat({ map: klinkerTexture(), bumpMap: klinkerTexture(), bumpScale: 1.5, roughness: 0.9 }, 3), // klinkers
-  sett: groundMat({ map: settTexture(), bumpMap: settTexture(), bumpScale: 2.5, roughness: 0.75 }, 4), // worn cobbles
-  bikeLanes: groundMat({ map: fietspadTexture(), roughness: 0.85 }, 5), // Dutch red asphalt fietspad
+  unpaved: groundMat({ map: concreteTexture(), color: 0xa08e6c, roughness: 0.97, vertexColors: true }, 1),  // gravel / sand
+  asphalt: groundMat({ map: asphaltTexture(), roughness: 0.85, vertexColors: true }, 2),
+  paving: groundMat({ map: klinkerTexture(), bumpMap: klinkerTexture(), bumpScale: 1.5, roughness: 0.9, vertexColors: true }, 3), // klinkers
+  sett: groundMat({ map: settTexture(), bumpMap: settTexture(), bumpScale: 2.5, roughness: 0.75, vertexColors: true }, 4), // worn cobbles
+  bikeLanes: groundMat({ map: fietspadTexture(), roughness: 0.85, vertexColors: true }, 5), // Dutch red asphalt fietspad
   kerbs: groundMat({ map: concreteTexture(), roughness: 0.9 }, 6),     // kerb stones and their faces
   paint: groundMat({ map: paintTexture(), alphaTest: 0.5, roughness: 0.6 }, 8),
   bridgeSides: new THREE.MeshStandardMaterial({ color: 0x8c7f72, roughness: 0.92, side: THREE.DoubleSide }), // weathered brick/stone
   water: new THREE.MeshStandardMaterial({ color: 0x2f5a73, roughness: 0.1, envMapIntensity: 2.5 }), // canal: reflects the sky
   green: new THREE.MeshStandardMaterial({ color: 0x5f9a4a, roughness: 0.95 }),
+  // The city floor again (see `ground` in main.ts), tinted per vertex from the aerial photo.
+  ground: new THREE.MeshStandardMaterial({ map: klinkerTexture(), color: GROUND_COLOR, roughness: 0.95, vertexColors: true }),
 };
 
 /** Removes a group made by `buildWorld` from the scene and frees its geometry (materials are shared). */
@@ -358,6 +363,74 @@ function roadOf(t: Record<string, string>, pts: Pt[]): Road | undefined {
     // A bridge deck sits a few cm above the street so it covers the road and canal ribbons it starts on.
     y: (cycleway ? BIKE_Y : ROAD_Y) + (ys ? 0.02 : 0),
   };
+}
+
+const WHITE: V3 = [1, 1, 1];
+// What each street material looks like untinted (its texture's average, linear): a tint is the photo's colour
+// relative to this.
+const lin = (c: number) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+const GROUND_BASE: Record<string, V3> = {
+  asphalt: [lin(92), lin(92), lin(96)], bikeLanes: [lin(168), lin(70), lin(58)], paving: [lin(112), lin(66), lin(57)],
+  sett: [lin(62), lin(58), lin(55)], unpaved: [lin(105), lin(92), lin(68)],
+};
+// The photo is exposed for a sunny day; this brings its street colours to the brightness of the game's textures.
+const PHOTO_EXPOSURE = 0.3;
+const TINT_MIN = 0.6, TINT_MAX = 1.8, TINT_STRENGTH = 0.85;
+
+/**
+ * The vertex colour that makes a way's surface texture match the street's colour in the aerial photo: yellow
+ * klinkers on the Grote Markt, pale concrete, fresh black asphalt. White (no change) without a photo, for ways the
+ * photo cannot see (tunnels, arcades) and for ways too narrow to tell from what is beside them.
+ */
+function roadTint(r: Road, layer: string, aerial?: Aerial): V3 {
+  const t = r.t;
+  if (!aerial || r.half < 1.5 || t.tunnel || t.covered === 'yes' || t.indoor || Number(t.layer) < 0) return WHITE;
+  const seen = aerial.road(r.p, r.half);
+  return seen ? tintOf(seen, GROUND_BASE[layer]) : WHITE;
+}
+
+const luma = (c: V3) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+/**
+ * The vertex colour that turns a texture of average colour `base` into the colour `seen` in the photo. The hue
+ * follows the photo freely (red klinkers may turn yellow); the brightness only within TINT_MIN..TINT_MAX of the
+ * texture's own, so a shadow or a white van in the photo cannot blacken or bleach a street.
+ */
+function tintOf(seen: THREE.Color, base: V3): V3 {
+  const c: V3 = [seen.r * PHOTO_EXPOSURE, seen.g * PHOTO_EXPOSURE, seen.b * PHOTO_EXPOSURE];
+  const gain = luma(c) / luma(base), k = Math.min(TINT_MAX, Math.max(TINT_MIN, gain)) / (gain || 1);
+  return c.map((v, i) => 1 + (Math.min(6, (v * k) / base[i]) - 1) * TINT_STRENGTH) as V3;
+}
+
+const GROUND_CELL = 10; // m between the ground's colour samples
+
+/**
+ * The open ground of each photographed tile (squares, courtyards, quays: all that is not a mapped way) in its
+ * real colour: a flat grid just over the city floor, same klinker texture, tinted at each corner from the photo.
+ */
+function tintedGround(aerial: Aerial, obstacles: Obstacles, group: THREE.Group) {
+  const floor = new THREE.Color(GROUND_COLOR);
+  const base = GROUND_BASE.paving.map((v, k) => v * floor.toArray()[k]) as V3;
+  const blocked = (x: number, z: number) => obstacles.hits(x, z);
+  for (const { x0, z0, size } of aerial.tiles) {
+    const n = Math.round(size / GROUND_CELL), pos: number[] = [], uv: number[] = [], col: number[] = [], idx: number[] = [];
+    for (let j = 0; j <= n; j++)
+      for (let i = 0; i <= n; i++) {
+        const x = x0 + i * GROUND_CELL, z = z0 + j * GROUND_CELL, seen = aerial.ground(x, z, GROUND_CELL * 0.3, blocked);
+        pos.push(x, 0.001, z); uv.push(x, z);
+        col.push(...(seen ? tintOf(seen, base) : WHITE));
+        if (i < n && j < n) { const a = j * (n + 1) + i, b = a + n + 1; idx.push(a, b, a + 1, a + 1, b, b + 1); }
+      }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    const m = new THREE.Mesh(g, MATS.ground);
+    m.receiveShadow = true;
+    m.userData.ownGeometry = true;
+    group.add(m);
+  }
 }
 
 /** Which sides of a road have a pavement mapped on the road itself (`sidewalk=*`, `sidewalk:left|right|both=*`). */
@@ -522,12 +595,13 @@ function laneMarks(r: Road, paint: Builder, index: NodeIndex) {
  * Turns OSM ways into merged meshes in one group (added to `scene`) and registers their footprints and road
  * surfaces in `obstacles` / `surfaces` under `owner`, the map tile they belong to.
  */
-export function buildWorld(ways: Way[], scene: THREE.Scene, obstacles: Obstacles, surfaces: Surfaces, owner = '') {
+export function buildWorld(ways: Way[], scene: THREE.Scene, obstacles: Obstacles, surfaces: Surfaces, owner = '', aerial?: Aerial) {
   const group = new THREE.Group();
   const outlines: Way[] = [], parts: Way[] = [], towers: Way[] = [];
   const L = {
-    asphalt: new Builder(), paving: new Builder(), sett: new Builder(), unpaved: new Builder(),
-    bikeLanes: new Builder(), kerbs: new Builder(), paint: new Builder(),
+    // The street surfaces carry a colour per vertex: each way's tint from the aerial photo (white without one).
+    asphalt: new Builder(true), paving: new Builder(true), sett: new Builder(true), unpaved: new Builder(true),
+    bikeLanes: new Builder(true), kerbs: new Builder(), paint: new Builder(),
   };
   const decks: Deck[] = [];
   const water: THREE.BufferGeometry[] = [];
@@ -590,6 +664,7 @@ export function buildWorld(ways: Way[], scene: THREE.Scene, obstacles: Obstacles
     surfaces.add(p, half * 2, kind, owner, { cycleway: r.cycleway, carriage: r.carriage, ys });
     // Fietspaden stay red whatever they are made of; other roads are textured by surface so cobbles show.
     const out = r.cycleway ? L.bikeLanes : kind === 'fietspad' || kind === 'asphalt' ? L.asphalt : kind === 'steps' ? L.paving : L[kind];
+    out.color = roadTint(r, out === L.bikeLanes ? 'bikeLanes' : out === L.asphalt ? 'asphalt' : out === L.sett ? 'sett' : out === L.unpaved ? 'unpaved' : 'paving', aerial);
     band(out, p, -half, half, (i) => r.y + (ys?.[i] ?? 0));
     if (ys) decks.push(deck(p, half * 2, ys));
     else if (r.carriage) {
@@ -598,6 +673,7 @@ export function buildWorld(ways: Way[], scene: THREE.Scene, obstacles: Obstacles
         if (i === 0 || i === p.length - 1 || index.get(nodeKey(q))!.length > 1) disc(out, q[0], q[1], half, r.y);
       });
     }
+    out.color = WHITE;
     if (r.crossing === 'cycle') crossingMarks(r, index, L.paint);
     laneMarks(r, L.paint, index);
     if (r.car && !ys) {
@@ -634,7 +710,8 @@ export function buildWorld(ways: Way[], scene: THREE.Scene, obstacles: Obstacles
     const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
     if (!partAt.some((c) => c[0] > x0 && c[0] < x1 && c[1] > z0 && c[1] < z1 && inside(c, o.pts))) shown.push(o);
   }
-  buildBuildings(shown, streets, group);
+  buildBuildings(shown, streets, group, aerial);
+  if (aerial) tintedGround(aerial, obstacles, group);
 
   const add = (src: THREE.BufferGeometry[] | Builder, mat: THREE.Material, shadows = false) => {
     let merged: THREE.BufferGeometry | undefined | null;

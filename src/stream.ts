@@ -1,10 +1,11 @@
 import type * as THREE from 'three';
 import { loadTile, type Way } from './osm';
+import { loadAerial, type Aerial } from './aerial';
 
 /** Tile edge in metres. 600 m divides the 2.4 km start square into 4×4 tiles, so tiles line up with its edge. */
 export const TILE = 600;
 /** The start area (±1200 m around the origin) is tiles -2..1 on both axes, loaded in one piece by `loadArea`. */
-const START = { min: -2, max: 1 };
+export const START = { min: -2, max: 1 };
 // Fetch a tile once the bike is this close (m) to its edge. Around 2 km/min of riding, this leaves well over the
 // minute a slow Overpass answer takes before the rider reaches it; fog hides the map 900 m out anyway.
 const LOAD_DIST = 700;
@@ -21,7 +22,7 @@ function wayKey(w: Way): string {
 
 export interface TileHandlers {
   /** Build meshes, collision and traffic for the ways of tile `owner`; returns the tile's scene group. */
-  load(ways: Way[], owner: string): THREE.Group;
+  load(ways: Way[], owner: string, aerial?: Aerial): THREE.Group;
   /** Remove everything `load` made for `owner`. */
   unload(owner: string, group: THREE.Group): void;
   /** Background loading state for the HUD: the number of tiles still being fetched. */
@@ -95,13 +96,14 @@ export class TileStreamer {
     this.tiles.set(key, tile);
     this.loading = true;
     try {
-      const ways = (await loadTile(i, j, TILE)).filter((w) => {
+      const [all, aerial] = await Promise.all([loadTile(i, j, TILE), loadAerial([[i, j]], TILE)]);
+      const ways = all.filter((w) => {
         const k = wayKey(w);
         if (this.seen.has(k)) return false;
         this.seen.add(k); tile.keys.push(k);
         return true;
       });
-      tile.group = this.handlers.load(ways, `tile:${key}`);
+      tile.group = this.handlers.load(ways, `tile:${key}`, aerial);
     } catch (err) {
       console.warn(`Map tile ${key} failed`, err);
       for (const k of tile.keys) this.seen.delete(k);

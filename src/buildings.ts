@@ -3,6 +3,7 @@ import type { Pt } from './osm';
 import { Builder, UP, type V3 } from './geometry';
 import { BAY, STOREY, SHOP_FLOOR, pickLook, tagColor, facadeMaterial, shopMaterial, farColor, roofMaterial, type Look } from './facades';
 import { concreteTexture, rng } from './textures';
+import type { Aerial } from './aerial';
 
 /**
  * Buildings: walls UV'd in bays × storeys with a shopfront ground floor where it fits, and roofs — a gable facing
@@ -127,7 +128,7 @@ const PITCH = Math.tan((50 * Math.PI) / 180); // canal-house roofs are steep
 
 function seedOf(p: Pt[]) { return (Math.round(p[0][0] * 100) * 73856093) ^ (Math.round(p[0][1] * 100) * 19349663); }
 
-function massOf(b: BuildingInput, streets: Streets): Mass | undefined {
+function massOf(b: BuildingInput, streets: Streets, aerial?: Aerial): Mass | undefined {
   const t = b.tags, ring = openRing(b.pts), holes = (b.holes ?? []).map(openRing).filter((h) => h.length >= 3);
   if (ring.length < 3) return undefined;
   const area = Math.abs(signedArea(ring)) - holes.reduce((s, h) => s + Math.abs(signedArea(h)), 0);
@@ -141,7 +142,9 @@ function massOf(b: BuildingInput, streets: Streets): Mass | undefined {
   const small = ['garage', 'garages', 'shed', 'hut', 'carport', 'roof', 'service'].includes(t.building ?? '') || area < 25;
   // Without levels or height: a seeded 3–4 storeys (the centre is mostly canal houses), sheds a single low storey.
   let eave = height ?? base + (levels ?? (small ? 0.8 : 3 + (rand() < 0.45 ? 1 : 0))) * STOREY;
-  const look = pickLook(t, seed, { area, eave }, street && street.d < 30 ? street.shop : 0);
+  const seenRoof = t['roof:colour'] ? undefined : aerial?.roof(ring);
+  if (seenRoof) coverage.seenRoofs++;
+  const look = pickLook(t, seed, { area, eave }, street && street.d < 30 ? street.shop : 0, seenRoof);
   if (look.shop && height === undefined) eave += SHOP_FLOOR - STOREY;
 
   // Roof axis: across the street the house faces (so the gable end looks onto it), else across the footprint's short side.
@@ -305,7 +308,7 @@ export function forgetBuildingLod(group: THREE.Object3D) {
 
 // How many of the buildings built so far carry each appearance tag (all tiles together), for `logCoverage`.
 const COVERAGE_TAGS = ['building:colour', 'roof:colour', 'building:material', 'roof:material', 'roof:shape', 'building:levels', 'height'];
-const coverage = { buildings: 0, unreadable: new Set<string>(), tags: Object.fromEntries(COVERAGE_TAGS.map((k) => [k, 0])) };
+const coverage = { buildings: 0, seenRoofs: 0, unreadable: new Set<string>(), tags: Object.fromEntries(COVERAGE_TAGS.map((k) => [k, 0])) };
 
 function countCoverage(t: Record<string, string>) {
   coverage.buildings++;
@@ -319,16 +322,16 @@ function logCoverage() {
   if (!n) return;
   const parts = COVERAGE_TAGS.map((k) => `${k} ${coverage.tags[k]} (${((100 * coverage.tags[k]) / n).toFixed(1)}%)`);
   console.info(`OSM appearance tags on ${n} buildings: ${parts.join(', ')}`);
+  console.info(`Roof colour from the aerial photo: ${coverage.seenRoofs} buildings (${((100 * coverage.seenRoofs) / n).toFixed(1)}%)`);
   if (coverage.unreadable.size) console.info('Colour tags not understood:', [...coverage.unreadable].join(', '));
 }
 
 /** Builds every building into per-chunk near/far meshes under `group`. */
-export function buildBuildings(list: BuildingInput[], streets: Streets, group: THREE.Group) {
+export function buildBuildings(list: BuildingInput[], streets: Streets, group: THREE.Group, aerial?: Aerial) {
   const byChunk = new Map<string, { ix: number; iz: number; out: Out }>();
   for (const b of list) countCoverage(b.tags);
-  logCoverage();
   for (const b of list) {
-    const m = massOf(b, streets);
+    const m = massOf(b, streets, aerial);
     if (!m) continue;
     const ix = Math.floor(m.ring[0][0] / CHUNK), iz = Math.floor(m.ring[0][1] / CHUNK), k = `${ix},${iz}`;
     if (!byChunk.has(k)) byChunk.set(k, { ix, iz, out: { near: new Map(), far: new Builder(true) } });
@@ -336,6 +339,7 @@ export function buildBuildings(list: BuildingInput[], streets: Streets, group: T
     walls(m, out);
     roof(m, out);
   }
+  logCoverage();
   for (const { ix, iz, out } of byChunk.values()) {
     const near = new THREE.Group();
     for (const [mat, b] of out.near) {

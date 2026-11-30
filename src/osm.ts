@@ -57,6 +57,10 @@ async function idb<T>(mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRe
   }
 }
 
+/** The map cache (IndexedDB) for other per-tile data, such as aerial photos. Both reject when it cannot be used. */
+export const cacheGet = <T>(key: string) => idb<T | undefined>('readonly', (s) => s.get(key));
+export const cachePut = (key: string, value: unknown) => idb('readwrite', (s) => s.put(value, key));
+
 /** v1 cached the raw JSON in localStorage; the full area never fit, but smaller or partial entries free space. */
 function dropLocalStorageCache() {
   try {

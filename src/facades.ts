@@ -240,7 +240,7 @@ export interface Look {
   /** Wall tint (vertex colour): brightness variation, or the tagged `building:colour` on plaster. */
   tint: THREE.Color;
   roofTint: THREE.Color;
-  /** `roofTint` comes from the building's own tags (`roof:colour`, `roof:material`), not the seeded palette. */
+  /** `roofTint` is the real roof's colour (its tags, or the aerial photo), not one from the seeded palette. */
   roofTagged: boolean;
 }
 
@@ -298,8 +298,9 @@ const RETAIL = new Set(['retail', 'commercial', 'kiosk', 'supermarket']);
 /**
  * The look of one building, from its tags and a random seeded by its footprint, so it never changes between
  * visits. `shopChance`: how likely an untagged ground floor on its street is a shop (high in the centre).
+ * `seenRoof`: the roof's colour in the aerial photo, used when the tags give none.
  */
-export function pickLook(t: Record<string, string>, seed: number, size: { area: number; eave: number }, shopChance: number): Look {
+export function pickLook(t: Record<string, string>, seed: number, size: { area: number; eave: number }, shopChance: number, seenRoof?: THREE.Color): Look {
   const rand = rng(seed);
   const material = (t['building:material'] ?? t['building:facade:material'] ?? '').split(';')[0].trim().toLowerCase();
   const tagged = tagColor(t['building:colour'] ?? t['building:facade:colour']);
@@ -327,7 +328,7 @@ export function pickLook(t: Record<string, string>, seed: number, size: { area: 
   else if (wallColour && style === 'modern') tint.copy(wallColour).lerp(new THREE.Color(1, 1, 1), 0.25);
   const roofPick = Math.floor(rand() * ROOF_PALETTE.length); // drawn even when unused, so the shop draw below stays put
   const roofMat = ROOF_MATERIAL_COLOURS[(t['roof:material'] ?? '').split(';')[0].trim().toLowerCase()];
-  const roofTag = tagColor(t['roof:colour']) ?? (roofMat === undefined ? undefined : new THREE.Color(roofMat));
+  const roofTag = tagColor(t['roof:colour']) ?? (roofMat === undefined ? undefined : new THREE.Color(roofMat)) ?? seenRoof?.clone();
   // `roof:colour=black` is common, and pure black would swallow the tile texture and all light.
   if (roofTag) { const hsl = roofTag.getHSL({ h: 0, s: 0, l: 0 }, THREE.SRGBColorSpace); if (hsl.l < 0.12) roofTag.setHSL(hsl.h, hsl.s, 0.12, THREE.SRGBColorSpace); }
   const roofTint = roofTag ?? new THREE.Color(ROOF_PALETTE[roofPick]);
