@@ -309,6 +309,13 @@ const MATS = {
   ground: new THREE.MeshStandardMaterial({ map: klinkerTexture(), color: GROUND_COLOR, roughness: 0.95, vertexColors: true }),
 };
 
+// Tags a building part takes from the building it belongs to when it has none of its own: all about the look,
+// none about the shape (heights, levels and roof shape are the very reason a building is mapped in parts).
+const PART_INHERITS = [
+  'building', 'building:colour', 'building:material', 'building:facade:colour', 'building:facade:material',
+  'roof:colour', 'roof:material', 'building:architecture', 'start_date', 'historic', 'heritage',
+];
+
 /** Removes a group made by `buildWorld` from the scene and frees its geometry (materials are shared). */
 export function disposeWorld(group: THREE.Group) {
   group.removeFromParent();
@@ -709,7 +716,17 @@ export function buildWorld(ways: Way[], scene: THREE.Scene, obstacles: Obstacles
   for (const o of outlines) {
     const xs = o.pts.map((q) => q[0]), zs = o.pts.map((q) => q[1]);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
-    if (!partAt.some((c) => c[0] > x0 && c[0] < x1 && c[1] > z0 && c[1] < z1 && inside(c, o.pts))) shown.push(o);
+    let hasParts = false;
+    partAt.forEach((c, k) => {
+      if (!(c[0] > x0 && c[0] < x1 && c[1] > z0 && c[1] < z1 && inside(c, o.pts))) return;
+      hasParts = true;
+      // What a part does not say about its look, its building says for it: the Stadhuis's portico has no colour
+      // of its own, the building is grey and from 1810.
+      const own = shown[k].tags, tags = { ...own };
+      for (const key of PART_INHERITS) if (o.tags[key] !== undefined && own[key] === undefined) tags[key] = o.tags[key];
+      shown[k] = { ...shown[k], tags };
+    });
+    if (!hasParts) shown.push(o);
   }
   buildBuildings(shown, streets, group, aerial, bag);
   if (aerial) tintedGround(aerial, obstacles, group);

@@ -298,6 +298,7 @@ export async function loadFacadeColours() {
   }
 }
 
+const OLD_ARCHITECTURE = new Set(['neoclassicism', 'classicism', 'renaissance', 'baroque', 'gothic', 'romanesque', 'neo-gothic', 'neo-renaissance', 'art_nouveau', 'amsterdam_school', 'eclectic']);
 const MODERN_MATERIALS = new Set(['glass', 'metal', 'concrete', 'panel', 'steel', 'aluminium', 'metal_plates', 'mirror']);
 const PLASTER_MATERIALS = new Set(['plaster', 'stucco', 'render', 'plastered', 'cement', 'cement_block', 'masonry']);
 const BRICK_MATERIALS = new Set(['brick', 'bricks', 'clinker', 'clinker_brick']);
@@ -328,13 +329,18 @@ export function pickLook(t: Record<string, string>, seed: number, size: { area: 
   const seenBrick = seen && brickFor(seen, 0.12);
   const materialColour = MATERIAL_COLOURS[material];
   const kind = t.building ?? 'yes';
+  // Built before the war, or listed: whatever its size, never the glass-and-panel block of the size rules below.
+  const built = parseInt(/\d{4}/.exec(t.start_date ?? '')?.[0] ?? '', 10);
+  const old = built < 1940 || !!t.historic || !!t.heritage || OLD_ARCHITECTURE.has(t['building:architecture'] ?? '');
+  // A tagged colour that is a brick's says brick, even where the material says stone (brick walls, stone trim).
+  const taggedBrick = tagged && brickFor(tagged);
   let style: StyleName;
   if (['garage', 'garages', 'shed', 'hut', 'carport', 'roof', 'service'].includes(kind) || size.area < 25) style = 'plain';
   else if (MODERN_MATERIALS.has(material)) style = 'modern';
-  else if (PLASTER_MATERIALS.has(material) || materialColour) style = 'plaster';
+  else if (PLASTER_MATERIALS.has(material) || (materialColour && !taggedBrick)) style = 'plaster';
   else if (['warehouse', 'industrial', 'manufacture'].includes(kind)) style = 'warehouse';
-  else if (['office', 'university', 'hospital', 'school', 'college', 'hotel'].includes(kind) && (size.eave > 14 || size.area > 1200)) style = 'modern';
-  else if (size.eave > 20 || size.area > 2500) style = 'modern';
+  else if (['office', 'university', 'hospital', 'school', 'college', 'hotel'].includes(kind) && (size.eave > 14 || size.area > 1200) && !old) style = 'modern';
+  else if ((size.eave > 20 || size.area > 2500) && !old) style = 'modern';
   else if (['church', 'cathedral', 'chapel'].includes(kind)) style = 'brickBrown';
   else {
     // A street of canal houses: mostly red and brown brick, some yellow brick, some plastered.
