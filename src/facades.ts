@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { rng } from './textures';
+import { bagId } from './bag';
 
 /**
  * Facade textures and the choice of facade per building. One facade texture is one **bay (4 m) × one storey
@@ -270,13 +271,31 @@ export function tagColor(v: string | undefined): THREE.Color | undefined {
   return base ? base.lerp(new THREE.Color(shade![1] === 'light' ? 0xffffff : 0x000000), 0.35) : undefined;
 }
 
-/** The brick texture closest to a tagged wall colour, or undefined when no brick comes close (white, grey, blue…). */
-function brickFor(c: THREE.Color): StyleName | undefined {
+/**
+ * The brick texture closest to a wall colour, or undefined when no brick comes close (white, grey, blue…).
+ * `minSat`: how colourful it must be to count as brick; lower for colours from photos, which are duller than tags.
+ */
+function brickFor(c: THREE.Color, minSat = 0.2): StyleName | undefined {
   const { h, s, l } = c.getHSL({ h: 0, s: 0, l: 0 }, THREE.SRGBColorSpace), deg = h * 360;
-  if (s < 0.2 || l > 0.8 || l < 0.08) return undefined;
+  if (s < minSat || l > 0.8 || l < 0.08) return undefined;
   if (deg <= 30 || deg >= 340) return l < 0.32 ? 'brickBrown' : 'brickRed';
   if (deg <= 65) return l < 0.45 ? 'brickBrown' : 'brickYellow';
   return undefined;
+}
+
+// Wall colours seen in street-level photos, by BAG building number: made by scripts/facade-colours.mjs.
+let seenWalls: Record<string, string> | undefined;
+
+/** Loads the street-photo wall colours, if the file is there. Never rejects: without it walls keep their guessed colours. */
+export async function loadFacadeColours() {
+  try {
+    const res = await fetch(`${import.meta.env.BASE_URL}facade-colours.json`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    seenWalls = (await res.json()).colours;
+    console.info(`Wall colours from street photos: ${Object.keys(seenWalls ?? {}).length} buildings on file`);
+  } catch (err) {
+    console.warn('No street-photo wall colours: walls keep their guessed colours', err);
+  }
 }
 
 const MODERN_MATERIALS = new Set(['glass', 'metal', 'concrete', 'panel', 'steel', 'aluminium', 'metal_plates', 'mirror']);
@@ -304,6 +323,9 @@ export function pickLook(t: Record<string, string>, seed: number, size: { area: 
   const rand = rng(seed);
   const material = (t['building:material'] ?? t['building:facade:material'] ?? '').split(';')[0].trim().toLowerCase();
   const tagged = tagColor(t['building:colour'] ?? t['building:facade:colour']);
+  // The wall as street-level photos show it; a tagged colour knows better.
+  const seen = tagged || !t['ref:bag'] ? undefined : tagColor(seenWalls?.[bagId(t['ref:bag'])]);
+  const seenBrick = seen && brickFor(seen, 0.12);
   const materialColour = MATERIAL_COLOURS[material];
   const kind = t.building ?? 'yes';
   let style: StyleName;
@@ -321,9 +343,14 @@ export function pickLook(t: Record<string, string>, seed: number, size: { area: 
     if (BRICK_MATERIALS.has(material) && style === 'plaster') style = 'brickRed';
     // A tagged colour decides: the brick of that colour, or — no brick being white, grey or blue — painted plaster.
     if (tagged) style = brickFor(tagged) ?? 'plaster';
+    else if (seen) style = seenBrick ?? 'plaster';
   }
+  // A big block guessed to be glass and panels, but seen to be brick.
+  if (style === 'modern' && seenBrick && !MODERN_MATERIALS.has(material)) style = seenBrick;
   const tint = new THREE.Color(1, 1, 1).multiplyScalar(0.86 + rand() * 0.2);
-  const wallColour = tagged ?? (materialColour === undefined ? undefined : new THREE.Color(materialColour));
+  // A photographed white wall is grey in the photo (overcast, shade): lift what is not brick towards its paint.
+  const seenPaint = seen && !seenBrick ? seen.clone().multiplyScalar(Math.min(1.6, 0.9 / Math.max(seen.r, seen.g, seen.b, 0.01))) : undefined;
+  const wallColour = tagged ?? (materialColour === undefined ? undefined : new THREE.Color(materialColour)) ?? seenPaint;
   if (wallColour && style === 'plaster') tint.copy(wallColour).lerp(new THREE.Color(1, 1, 1), 0.1);
   else if (wallColour && style === 'modern') tint.copy(wallColour).lerp(new THREE.Color(1, 1, 1), 0.25);
   const roofPick = Math.floor(rand() * ROOF_PALETTE.length); // drawn even when unused, so the shop draw below stays put

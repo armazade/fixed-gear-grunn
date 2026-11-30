@@ -46,7 +46,7 @@ async function fetchTable(i: number, j: number, size: number): Promise<string | 
 }
 
 /** A BAG building number as its 16 digits: OSM writes it with or without leading zeros, 3DBAG with a prefix. */
-const bagId = (v: string) => v.split(';')[0].replace(/\D/g, '').padStart(16, '0');
+export const bagId = (v: string) => v.split(';')[0].replace(/\D/g, '').padStart(16, '0');
 
 /** The measured buildings of some tiles, by BAG number. */
 export class Bag {

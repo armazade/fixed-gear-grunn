@@ -7,3 +7,8 @@ FIXIE_PLAN.md
 CLAUDE.md
 .claude/settings.local.json
 
+
+# Local secrets (API tokens)
+.env.local
+.env.*.local
+.cache

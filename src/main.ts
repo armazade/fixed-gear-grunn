@@ -6,6 +6,7 @@ import { buildMartinitoren, martinitorenFootprint } from './landmarks';
 import { TileStreamer, TILE, START } from './stream';
 import { loadAerial } from './aerial';
 import { loadBag } from './bag';
+import { loadFacadeColours } from './facades';
 import { Traffic } from './traffic';
 import { buildBike, hitboxOutline } from './bike';
 import { Fixie, SURFACES } from './fixie';
@@ -207,10 +208,10 @@ const streamer = new TileStreamer({
 });
 let mapReady = false;
 // The start area's aerial photos (real roof and street colours) and 3DBAG table (real building heights),
-// fetched alongside the map.
+// fetched alongside the map, with the wall colours sampled from street photos.
 const startTiles: [number, number][] = [];
 for (let i = START.min; i <= START.max; i++) for (let j = START.min; j <= START.max; j++) startTiles.push([i, j]);
-Promise.all([loadArea(1200, (message) => { status.textContent = message; }), loadAerial(startTiles, TILE), loadBag(startTiles, TILE)])
+Promise.all([loadArea(1200, (message) => { status.textContent = message; }), loadAerial(startTiles, TILE), loadBag(startTiles, TILE), loadFacadeColours()])
   .then(([ways, aerial, bag]) => {
     buildWorld(ways, scene, obstacles, surfaces, 'start', aerial, bag);
     if (!scene.getObjectByName('Martinitoren')) {
